@@ -108,6 +108,43 @@ def test_public_docs_disabled():
     assert client.get("/openapi.json").status_code == 404
 
 
+# --- App release metadata (dashboard override of /mobile/v1/app-version) -------
+
+def test_app_version_env_fallback_and_dashboard_override():
+    config.MOBILE_APP_LATEST_VERSION = "1.5.1"
+    config.MOBILE_APP_WHATS_NEW = "Env text\\nline"
+    h = _ah()
+    try:
+        # No override stored: the public endpoint + admin view use env values.
+        r = client.get("/admin/v1/app-version", headers=h)
+        assert r.status_code == 200 and r.json()["latest_version"] == "1.5.1"
+        assert r.json()["source"] == "env"
+        public = client.get("/mobile/v1/app-version")
+        assert public.json()["latest_version"] == "1.5.1"
+        assert public.json()["whats_new"] == "Env text\nline"  # literal \n -> newline
+        # Dashboard pin: overrides env for both views.
+        put = client.put(
+            "/admin/v1/app-version",
+            json={"latest_version": "1.7.0", "whats_new": "Abonnements"},
+            headers=h,
+        )
+        assert put.status_code == 200, put.text
+        assert put.json()["latest_version"] == "1.7.0" and put.json()["source"] == "dashboard"
+        assert client.get("/mobile/v1/app-version").json()["latest_version"] == "1.7.0"
+        # Reset: env values apply again.
+        d = client.delete("/admin/v1/app-version", headers=h)
+        assert d.json()["latest_version"] == "1.5.1" and d.json()["source"] == "env"
+    finally:
+        user_db.delete_setting("app_latest_version")
+        user_db.delete_setting("app_whats_new")
+
+
+def test_app_version_admin_gated():
+    assert client.get("/admin/v1/app-version").status_code == 401
+    assert client.put("/admin/v1/app-version", json={"latest_version": "1.7.0"}).status_code == 401
+    assert client.delete("/admin/v1/app-version").status_code == 401
+
+
 def test_admin_docs_require_auth():
     assert client.get("/admin/docs").status_code == 401
     assert client.get("/admin/openapi.json").status_code == 401

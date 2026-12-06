@@ -118,6 +118,14 @@
                                 border-radius: 9px; font-size: .92rem; }
   .toolbar select { padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px;
                     font-size: .9rem; background: #fff; color: var(--ink); }
+
+  /* --- release metadata form --- */
+  .release-form { display: flex; flex-direction: column; gap: 8px; max-width: 560px; }
+  .rel-label { color: var(--muted); font-size: .8rem; font-weight: 600; }
+  .release-form input[type=text], .release-form textarea { padding: 9px 12px; border: 1px solid var(--line);
+                                border-radius: 9px; font-size: .92rem; font-family: inherit; }
+  .rel-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .rel-source { color: var(--muted); font-size: .82rem; }
   .table-scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: .88rem; min-width: 640px; }
   th { text-align: left; color: var(--muted); font-weight: 600; font-size: .76rem;
@@ -230,6 +238,20 @@
         <div class="panel">
           <h2>System <span class="sub">data jobs &amp; quota</span></h2>
           <div id="system"></div>
+        </div>
+      </div>
+      <div class="panel" id="release-panel">
+        <h2>App release <span class="sub">update prompt served to the mobile app (GET /mobile/v1/app-version)</span></h2>
+        <div class="release-form">
+          <label class="rel-label" for="rel-version">Latest version</label>
+          <input type="text" id="rel-version" placeholder="1.7.0" autocomplete="off">
+          <label class="rel-label" for="rel-whatsnew">What's new (shown in the update dialog)</label>
+          <textarea id="rel-whatsnew" rows="3" placeholder="Nouveautés affichées aux utilisateurs des anciennes versions."></textarea>
+          <div class="rel-actions">
+            <button class="btn ghost small" id="rel-save" type="button">Save (pin from dashboard)</button>
+            <button class="btn ghost small" id="rel-reset" type="button">Reset to env</button>
+            <span class="rel-source" id="rel-source"></span>
+          </div>
         </div>
       </div>
     </section>
@@ -378,6 +400,7 @@ function showApp() {
   $("app").hidden = false;
   loadOverview();
   loadUsers();
+  loadRelease();
   if (location.hash === "#docs") switchTab("docs");
 }
 
@@ -914,6 +937,52 @@ $("user-sort").addEventListener("change", (ev) => {
 });
 $("page-prev").addEventListener("click", () => { usersState.page = Math.max(1, usersState.page - 1); loadUsers(); });
 $("page-next").addEventListener("click", () => { usersState.page += 1; loadUsers(); });
+
+/* --- release metadata (GET/PUT/DELETE /admin/v1/app-version) --- */
+async function loadRelease() {
+  try {
+    const data = await api("/admin/v1/app-version");
+    $("rel-version").value = data.latest_version || "";
+    $("rel-whatsnew").value = data.whats_new || "";
+    $("rel-source").textContent = data.source === "dashboard"
+      ? "Pinned from dashboard (overrides env)."
+      : "From server env (MOBILE_APP_LATEST_VERSION).";
+  } catch (e) {
+    $("rel-source").textContent = "Release metadata unavailable.";
+  }
+}
+
+async function saveRelease() {
+  const version = $("rel-version").value.trim();
+  if (!version) { toast("Set a version first.", "error"); return; }
+  try {
+    const data = await api("/admin/v1/app-version", {
+      method: "PUT",
+      body: { latest_version: version, whats_new: $("rel-whatsnew").value.trim() },
+    });
+    $("rel-source").textContent = data.source === "dashboard"
+      ? "Pinned from dashboard (overrides env)." : "From server env.";
+    toast(`Release prompt pinned to ${data.latest_version}.`, "ok");
+  } catch (e) {
+    if (e.message !== "unauthorized") toast(e.message, "error");
+  }
+}
+
+async function resetRelease() {
+  try {
+    const data = await api("/admin/v1/app-version", { method: "DELETE" });
+    $("rel-version").value = data.latest_version || "";
+    $("rel-whatsnew").value = data.whats_new || "";
+    $("rel-source").textContent = "From server env (MOBILE_APP_LATEST_VERSION).";
+    toast("Override cleared — env vars apply again.", "ok");
+  } catch (e) {
+    if (e.message !== "unauthorized") toast(e.message, "error");
+  }
+}
+
+$("rel-save").addEventListener("click", saveRelease);
+$("rel-reset").addEventListener("click", resetRelease);
+$("refresh-overview").addEventListener("click", loadRelease);
 
 /* plain-HTTP warning (localhost is fine) */
 (function () {

@@ -1676,3 +1676,37 @@ def get_latest_prediction_day() -> str | None:
     _ensure_ready()
     with db_engine.session_scope() as s:
         return s.execute(select(func.max(models.AiPrediction.day))).scalar()
+
+
+# --- App settings (key/value; admin-editable overrides for env config) ------
+def get_setting(key: str) -> str | None:
+    """Read a setting (None when missing or DB down — callers fall back to env)."""
+    try:
+        _ensure_ready()
+        with db_engine.session_scope() as s:
+            return s.execute(
+                select(models.AppSetting.value).where(models.AppSetting.key == key)
+            ).scalar_one_or_none()
+    except Exception:
+        logger.warning("get_setting(%s) failed", key, exc_info=True)
+        return None
+
+
+def set_setting(key: str, value: str) -> None:
+    """Upsert a setting (dialect ON CONFLICT DO UPDATE on both backends)."""
+    _ensure_ready()
+    t = models.AppSetting.__table__
+    stmt = _dialect_insert(t).values(key=key, value=value)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["key"],
+        set_={"value": stmt.excluded.value},
+    )
+    with db_engine.session_scope() as s:
+        s.execute(stmt)
+
+
+def delete_setting(key: str) -> None:
+    """Remove a setting (resets the caller's env fallback)."""
+    _ensure_ready()
+    with db_engine.session_scope() as s:
+        s.execute(delete(models.AppSetting).where(models.AppSetting.key == key))

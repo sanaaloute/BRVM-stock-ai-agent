@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 import config
 from app.services import admin_service
+from app.utils import user_db
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +198,43 @@ def admin_user_delete(user_id: uuid.UUID) -> dict:
         raise HTTPException(status_code=404, detail="User not found.")
     logger.info("audit admin.user.delete user_id=%s", user_id)
     return {"ok": True}
+
+
+class AppVersionBody(BaseModel):
+    latest_version: str = Field(min_length=1, max_length=40)
+    whats_new: str = Field(default="", max_length=2000)
+
+
+def _release_payload() -> dict:
+    from app.api.mobile import _app_release_meta
+
+    meta = _app_release_meta()
+    meta["source"] = "dashboard" if user_db.get_setting("app_latest_version") else "env"
+    return meta
+
+
+@router.get("/admin/v1/app-version", dependencies=[AdminDep])
+def admin_app_version_get() -> dict:
+    """Current release metadata served to the mobile app (+ its source)."""
+    return _release_payload()
+
+
+@router.put("/admin/v1/app-version", dependencies=[AdminDep])
+def admin_app_version_put(body: AppVersionBody) -> dict:
+    """Pin the release metadata from the dashboard (overrides the env vars)."""
+    user_db.set_setting("app_latest_version", body.latest_version.strip())
+    user_db.set_setting("app_whats_new", body.whats_new.strip())
+    logger.info("audit admin.app_version latest=%s", body.latest_version.strip())
+    return _release_payload()
+
+
+@router.delete("/admin/v1/app-version", dependencies=[AdminDep])
+def admin_app_version_reset() -> dict:
+    """Remove the dashboard override — the env vars apply again."""
+    user_db.delete_setting("app_latest_version")
+    user_db.delete_setting("app_whats_new")
+    logger.info("audit admin.app_version.reset")
+    return _release_payload()
 
 
 # Security headers for the dashboard page: everything is inline (no external

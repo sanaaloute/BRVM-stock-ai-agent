@@ -138,6 +138,16 @@ class User(Base):
     credits_reset_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 
 
+class AppSetting(Base):
+    """Admin-editable key/value settings (release metadata etc.). Values
+    override env fallbacks where both exist (see app.api.mobile._app_release_meta)."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+
+
 class Payment(Base):
     """Mobile-money subscription purchase via YengaPay hosted checkout.
 

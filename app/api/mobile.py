@@ -36,20 +36,27 @@ def _principal(user: dict[str, Any]) -> int:
 
 # --- App release metadata (public, no auth) -----------------------------------
 
-@router.get("/app-version")
-def mobile_app_version() -> dict[str, Any]:
+def _app_release_meta() -> dict[str, Any]:
     """Latest store release for the mobile app's update prompt.
 
-    latest_version empty server-side => null => the client never prompts.
-    MOBILE_APP_WHATS_NEW uses literal \\n sequences (env-friendly), converted
-    to real newlines here.
+    Dashboard-set values (app_settings) override the env fallback
+    (MOBILE_APP_LATEST_VERSION / MOBILE_APP_WHATS_NEW). Empty latest_version
+    => null => the client never prompts. Env values use literal \\n sequences
+    (env-friendly), converted to real newlines here.
     """
-    latest = config.MOBILE_APP_LATEST_VERSION
-    whats_new = config.MOBILE_APP_WHATS_NEW.replace("\\n", "\n")
+    latest_db = user_db.get_setting("app_latest_version")
+    whats_new_db = user_db.get_setting("app_whats_new")
+    latest = latest_db if latest_db else config.MOBILE_APP_LATEST_VERSION
+    whats_new = whats_new_db if whats_new_db is not None else config.MOBILE_APP_WHATS_NEW
     return {
-        "latest_version": latest or None,
-        "whats_new": whats_new or None,
+        "latest_version": (latest or "").strip() or None,
+        "whats_new": whats_new.replace("\\n", "\n") or None,
     }
+
+
+@router.get("/app-version")
+def mobile_app_version() -> dict[str, Any]:
+    return _app_release_meta()
 
 
 # --- Market data (no AI round-trip) -------------------------------------------
