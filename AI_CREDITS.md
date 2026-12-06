@@ -31,7 +31,8 @@ qu'un crédit brûlé couvre toujours la dépense réelle chez le fournisseur :
 
 ```python
 MODEL_PRICES_PER_MTOK = {
-    "deepseek/deepseek-chat-v3.1": (0.2625, 1.0),    # (entrée, sortie) USD / 1M tokens
+    "deepseek/deepseek-v4-flash": (0.0945, 0.189),  # (entrée, sortie) USD / 1M tokens
+    "deepseek/deepseek-v4-pro": (0.9345, 1.5822),
     "anthropic/claude-sonnet-4.5": (3.15, 15.75),
 }
 DEFAULT_PRICE_PER_MTOK = (3.15, 15.75)  # modèle inconnu -> prix frontier
@@ -57,7 +58,8 @@ crédits   = coût_usd / 0.01
 Exemples (22 000 tokens en entrée, 4 900 en sortie — une requête d'analyse
 typique avec contexte portefeuille) :
 
-- DeepSeek v3.1 : (22 000 × 0,2625 + 4 900 × 1,0) / 1M = 0,0107 USD → **≈ 1,1 crédit**
+- DeepSeek v4 Flash : (22 000 × 0,0945 + 4 900 × 0,189) / 1M = 0,0030 USD → **≈ 0,3 crédit**
+- DeepSeek v4 Pro : (22 000 × 0,9345 + 4 900 × 1,5822) / 1M = 0,0283 USD → **≈ 2,8 crédits**
 - Claude Sonnet 4.5 : (22 000 × 3,15 + 4 900 × 15,75) / 1M = 0,1464 USD → **≈ 14,6 crédits**
 
 Le coût est **proportionnel au prix réel du modèle utilisé**, ce qui reflète
@@ -209,11 +211,12 @@ L'URL de webhook se configure dans le projet YengaPay :
 | Pro | 4 000 XOF | 700 | 7,00 USD |
 
 À ~600 XOF/USD et ~3 % de frais agrégateur : Standard net ≈ 2,43 USD, Pro
-net ≈ 6,45 USD. Le pire cas (100 % des crédits brûlés sur le modèle
-frontier) est donc proche du point mort — mais il ne se produit jamais en
-pratique : le routage et les workers tournent sur DeepSeek (~13× moins cher
-que le frontier), seuls les agents d'analyse profonde l'utilisent, et la
-plupart des utilisateurs ne brûlent qu'une fraction de leur allotment.
+net ≈ 6,45 USD. Le pire cas théorique (100 % des crédits brûlés au tarif
+frontier de secours) serait proche du point mort — il est encore moins
+réaliste ici : le routage et les workers tournent sur DeepSeek v4 Flash
+(~33× moins cher en entrée que le frontier), seuls les agents d'analyse
+profonde tournent sur le modèle Pro (~3× moins cher), et la plupart des
+utilisateurs ne brûlent qu'une fraction de leur allotment.
 
 Règle de dimensionnement (à appliquer avant tout changement de prix ou
 d'allotment) :

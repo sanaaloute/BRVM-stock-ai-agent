@@ -21,8 +21,12 @@ import config
 CREDIT_VALUE_USD = 0.01
 
 #: USD per 1M tokens (input, output) by bare model id (no routing prefix).
+#: Prices are the OpenRouter list prices + ~5% credit top-up fee. Only the
+#: models this account can actually run need entries (DeepSeek v4 for now;
+#: claude-sonnet-4.5 stays for when the Anthropic restriction lifts).
 MODEL_PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
-    "deepseek/deepseek-chat-v3.1": (0.2625, 1.0),
+    "deepseek/deepseek-v4-flash": (0.0945, 0.189),
+    "deepseek/deepseek-v4-pro": (0.9345, 1.5822),
     "anthropic/claude-sonnet-4.5": (3.15, 15.75),
 }
 

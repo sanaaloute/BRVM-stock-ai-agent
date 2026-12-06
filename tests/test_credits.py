@@ -36,7 +36,7 @@ def _ok_agent(query, model=None, thread_id=None, telegram_user_id=None, checkpoi
         "_fresh_reply": reply,
         "_usage": {
             "totals": {"tokens_in": 22_000, "tokens_out": 4_900},
-            "by_model": {"deepseek/deepseek-chat-v3.1": {"tokens_in": 22_000, "tokens_out": 4_900}},
+            "by_model": {"deepseek/deepseek-v4-flash": {"tokens_in": 22_000, "tokens_out": 4_900}},
         },
     }
 
@@ -89,12 +89,12 @@ def _set_balance(principal: int, balance: float):
 # --- Pricing math ---------------------------------------------------------------
 
 def test_credits_for_usage_priced_per_model():
-    deepseek = pricing.credits_for_usage("deepseek/deepseek-chat-v3.1", 22_000, 4_900)
-    claude = pricing.credits_for_usage("anthropic/claude-sonnet-4.5", 22_000, 4_900)
-    assert abs(deepseek - 1.0675) < 1e-6
-    assert abs(claude - 14.6475) < 1e-6
-    # The same usage costs ~14x more on the frontier model.
-    assert claude > 10 * deepseek
+    flash = pricing.credits_for_usage("deepseek/deepseek-v4-flash", 22_000, 4_900)
+    pro = pricing.credits_for_usage("deepseek/deepseek-v4-pro", 22_000, 4_900)
+    assert abs(flash - 0.30051) < 1e-5
+    assert abs(pro - 2.83118) < 1e-4
+    # The same usage costs ~9x more on the pro (synthesis) model.
+    assert pro > 5 * flash
 
 
 def test_unknown_model_billed_at_frontier_price():
@@ -104,14 +104,14 @@ def test_unknown_model_billed_at_frontier_price():
 
 
 def test_bare_model_strips_routing_prefix():
-    assert pricing.bare_model("openrouter/deepseek/deepseek-chat-v3.1") == "deepseek/deepseek-chat-v3.1"
-    assert pricing.bare_model("deepseek/deepseek-chat-v3.1") == "deepseek/deepseek-chat-v3.1"
+    assert pricing.bare_model("openrouter/deepseek/deepseek-v4-flash") == "deepseek/deepseek-v4-flash"
+    assert pricing.bare_model("deepseek/deepseek-v4-flash") == "deepseek/deepseek-v4-flash"
 
 
 def test_meter_run_uses_provider_usage():
     metered = pricing.meter_run(
         {"totals": {"tokens_in": 100, "tokens_out": 50},
-         "by_model": {"deepseek/deepseek-chat-v3.1": {"tokens_in": 100, "tokens_out": 50}}},
+         "by_model": {"deepseek/deepseek-v4-flash": {"tokens_in": 100, "tokens_out": 50}}},
         query="ignored",
         answer="ignored",
     )
@@ -218,8 +218,8 @@ def test_chat_debits_credits_after_run():
     r = _post(7101)
     assert "fake reply" in r.json().get("reply", ""), r.json()
     state = user_db.get_credit_state(7101)
-    # 22k in / 4.9k out on deepseek = 1.0675 credits
-    assert abs(state["balance"] - (60 - 1.0675)) < 1e-4
+    # 22k in / 4.9k out on deepseek v4-flash = 0.30051 credits
+    assert abs(state["balance"] - (60 - 0.30051)) < 1e-4
 
 
 def test_chat_rejects_when_balance_empty():

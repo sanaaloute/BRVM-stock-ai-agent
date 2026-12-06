@@ -52,11 +52,11 @@ def test_openrouter_defaults():
     assert cfg["provider"] == "openrouter"
     assert cfg["or_key"] == "sk-or-test"
     assert cfg["or_base"] == "https://openrouter.ai/api/v1"
-    assert cfg["or_model"] == "deepseek/deepseek-chat-v3.1"
+    assert cfg["or_model"] == "deepseek/deepseek-v4-flash"
     # Split: analysis agents get the strong model, routing keeps the primary.
-    assert cfg["synthesis"] == "anthropic/claude-sonnet-4.5"
+    assert cfg["synthesis"] == "deepseek/deepseek-v4-pro"
     assert cfg["router_model"] is None
-    assert cfg["fallback_models"] == ""
+    assert cfg["fallback_models"] == "deepseek/deepseek-v4-pro"
     # Credits auto-ON on OpenRouter (per-token billing).
     assert cfg["credits_enabled_cfg"] is None
     assert cfg["credits_enabled"] is True
@@ -68,7 +68,7 @@ def test_openrouter_env_overrides():
         OPENROUTER_API_KEY=" sk-or-x ",
         OPENROUTER_BASE_URL="https://openrouter.example.com/api/v1/",
         OPENROUTER_MODEL="openai/gpt-5.2",
-        OPENROUTER_FALLBACK_MODELS="deepseek/deepseek-chat-v3.1",
+        OPENROUTER_FALLBACK_MODELS="deepseek/deepseek-v4-flash",
         SYNTHESIS_MODEL="openai/gpt-5.2",
         ROUTER_MODEL="openai/gpt-5-mini",
         CREDITS_ENABLED="false",
@@ -78,7 +78,7 @@ def test_openrouter_env_overrides():
     assert cfg["or_model"] == "openai/gpt-5.2"
     assert cfg["synthesis"] == "openai/gpt-5.2"
     assert cfg["router_model"] == "openai/gpt-5-mini"
-    assert cfg["fallback_models"] == "deepseek/deepseek-chat-v3.1"
+    assert cfg["fallback_models"] == "deepseek/deepseek-v4-flash"
     assert cfg["credits_enabled"] is False  # forced OFF wins over the provider
 
 

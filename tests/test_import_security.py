@@ -49,7 +49,7 @@ class _FakeLLM:
             {
                 "llm_output": {
                     "token_usage": {"prompt_tokens": 1_000, "completion_tokens": 50},
-                    "model_name": "deepseek/deepseek-chat-v3.1",
+                    "model_name": "deepseek/deepseek-v4-flash",
                 },
                 "generations": [],
             },
@@ -206,7 +206,7 @@ def test_import_parse_is_metered():
     assert r.status_code == 200, r.text
     after = user_db.get_credit_state(principal)["balance"]
     # The fake LLM reports 1000 in / 50 out on deepseek per chunk call.
-    expected = pricing.credits_for_usage("deepseek/deepseek-chat-v3.1", 1_000, 50)
+    expected = pricing.credits_for_usage("deepseek/deepseek-v4-flash", 1_000, 50)
     assert abs((before - after) - expected) < 1e-4
 
 

@@ -58,8 +58,8 @@ The API supports two LLM providers (`LLM_PROVIDER` in `.env`):
   unavailable in `AFRIKIA_FALLBACK_MODELS` (comma-separated).
 - **`openrouter` (production)** — per-token billing via OpenRouter. Set
   `OPENROUTER_API_KEY`; the primary model defaults to
-  `deepseek/deepseek-chat-v3.1` (`OPENROUTER_MODEL`) and the deep-analysis
-  agents run on `SYNTHESIS_MODEL` (default `anthropic/claude-sonnet-4.5`).
+  `deepseek/deepseek-v4-flash` (`OPENROUTER_MODEL`) and the deep-analysis
+  agents run on `SYNTHESIS_MODEL` (default `deepseek/deepseek-v4-pro`).
   This mode turns on AI-credit metering and the free/standard/pro
   subscription tiers (YengaPay Mobile Money payments) — see `AI_CREDITS.md`.
 

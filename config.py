@@ -164,18 +164,23 @@ AFRIKIA_MODEL = os.getenv("AFRIKIA_MODEL", "nemotron-3-nano").strip() or "nemotr
 AFRIKIA_FALLBACK_MODELS = os.getenv("AFRIKIA_FALLBACK_MODELS", "gemma4-e4b").strip()
 
 # OpenRouter (https://openrouter.ai) — production provider, billed per token.
-# Model ids are provider-prefixed (e.g. "deepseek/deepseek-chat-v3.1").
+# Model ids are provider-prefixed (e.g. "deepseek/deepseek-v4-flash").
+# NOTE: this account only has DeepSeek v4 enabled for now (OpenAI/Google/
+# Anthropic models are restricted) — don't point default ids at them.
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip() or None
 OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip().rstrip("/")
 # Primary model: cheap and reliable — routing, workers and short answers.
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3.1").strip() or "deepseek/deepseek-chat-v3.1"
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-v4-flash").strip() or "deepseek/deepseek-v4-flash"
 # Stronger model for the deep-analysis agents (advisor, portfolio, analytics,
 # prediction, company_details): pricier per token, but AI credits price each
 # model at its real cost. Empty = every agent runs on the primary model.
 SYNTHESIS_MODEL = os.getenv("SYNTHESIS_MODEL", "").strip() or (
-    "anthropic/claude-sonnet-4.5" if LLM_PROVIDER == "openrouter" else ""
+    "deepseek/deepseek-v4-pro" if LLM_PROVIDER == "openrouter" else ""
 ) or None
-OPENROUTER_FALLBACK_MODELS = os.getenv("OPENROUTER_FALLBACK_MODELS", "").strip()
+# Backup chain when the primary's upstream is down (same provider, same key).
+OPENROUTER_FALLBACK_MODELS = os.getenv(
+    "OPENROUTER_FALLBACK_MODELS", "deepseek/deepseek-v4-pro"
+).strip()
 # Optional attribution headers shown in the OpenRouter dashboard.
 OPENROUTER_APP_NAME = os.getenv("OPENROUTER_APP_NAME", "BRVM AI").strip()
 OPENROUTER_APP_URL = os.getenv("OPENROUTER_APP_URL", "").strip()
