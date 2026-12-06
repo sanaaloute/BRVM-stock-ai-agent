@@ -8,6 +8,7 @@
 
 ## Payments & credits rollout (from 2026-12-06 session)
 
+- [ ] **OpenRouter account restriction** (temporary): only DeepSeek v4 models are enabled on the account. When the restriction lifts, re-point `SYNTHESIS_MODEL` (and optionally `OPENROUTER_MODEL`) to stronger models — Claude pricing is still in `app/services/pricing.py` for that day. No code change needed, env-only.
 - [ ] Test the full credits UX in the app: set `CREDITS_ENABLED=true` (or `LLM_PROVIDER=openrouter` + `OPENROUTER_API_KEY`) and restart the API — the Compte card then shows tier + credit gauge.
 - [ ] YengaPay: `.env` currently has `LEGAL_AI_YENGAPAY_ENVIRONMENT=production` — test checkouts charge real money. Use `YENGAPAY_ENVIRONMENT=sandbox` for dry runs.
 - [ ] Configure the YengaPay project webhook URL → `https://<domain>/mobile/v1/payments/webhook` (HMAC secret already in `.env`).
