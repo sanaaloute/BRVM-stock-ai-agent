@@ -190,7 +190,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Quel est le palmarès du jour ?'), findsOneWidget);
-    expect(find.byType(ActionChip), findsNWidgets(3));
+    expect(find.text('Analyse-moi l\'action SONATEL'), findsOneWidget);
+    expect(
+      find.text('Quelles sont les perspectives du secteur bancaire ?'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('pas de texte de quota dans l’AppBar', (tester) async {

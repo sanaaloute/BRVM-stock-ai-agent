@@ -1,6 +1,7 @@
 import 'package:brvm_mobile/features/alerts/alerts_providers.dart';
 import 'package:brvm_mobile/features/alerts/alerts_screen.dart';
 import 'package:brvm_mobile/features/market/market_providers.dart';
+import 'package:brvm_mobile/features/watchlist/watchlist_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,14 +61,22 @@ class _FakeAlertsNotifier extends AlertsNotifier {
   @override
   Future<void> delete(String id) async {
     items = items.where((alert) => alert.id != id).toList();
-    ref.invalidateSelf();
+    // Suppression optimiste, comme le notifier réel : retrait synchrone de
+    // l'état pour que le Dismissible disparaisse au rebuild suivant.
+    state = AsyncData(List<PriceAlert>.of(items));
   }
+}
+
+class _FakeWatchlistNotifier extends WatchlistNotifier {
+  @override
+  Future<List<WatchlistEntry>> build() async => const <WatchlistEntry>[];
 }
 
 Widget _app(_FakeAlertsNotifier notifier) => ProviderScope(
       overrides: <Override>[
         alertsProvider.overrideWith(() => notifier),
-        palmaresSymbolsProvider
+        watchlistProvider.overrideWith(() => _FakeWatchlistNotifier()),
+        allSymbolsProvider
             .overrideWithValue(const AsyncData<List<String>>(['SONATEL'])),
         quoteProvider.overrideWith((ref, symbol) async => 6200.0),
       ],
@@ -139,6 +148,7 @@ void main() {
       ProviderScope(
         overrides: <Override>[
           alertsProvider.overrideWith(() => _FakeAlertsNotifier()),
+          watchlistProvider.overrideWith(() => _FakeWatchlistNotifier()),
           palmaresSymbolsProvider
               .overrideWithValue(const AsyncData<List<String>>([])),
         ],
@@ -159,7 +169,7 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('chaque alerte a des boutons modifier/supprimer ; suppression confirmée',
+  testWidgets('chaque alerte a un bouton modifier ; suppression au glisser, confirmée',
       (tester) async {
     final notifier = _FakeAlertsNotifier(const <PriceAlert>[
       PriceAlert(
@@ -180,17 +190,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('Modifier l’alerte'), findsNWidgets(2));
-    expect(find.byTooltip('Supprimer l’alerte'), findsNWidgets(2));
     expect(find.text('Déclenchée'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Supprimer l’alerte').first);
+    // Glisser vers la gauche (Dismissible) puis confirmer la suppression.
+    await tester.drag(find.text('SONATEL'), const Offset(-600, 0));
     await tester.pumpAndSettle();
     expect(find.text('Supprimer cette alerte ?'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(FilledButton, 'Supprimer'));
     await tester.pumpAndSettle();
     expect(find.text('SONATEL'), findsNothing);
-    expect(find.text('NTLC'), findsOneWidget);
+    // « NTLC » figure à la fois dans le titre de la carte et dans la
+    // pastille de repli du logo (ticker ≤ 5 caractères).
+    expect(find.text('NTLC'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 

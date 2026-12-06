@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/format.dart';
 import '../../core/ui.dart';
+import '../../core/widgets/company_logo.dart';
 import 'predictions_models.dart';
 import 'predictions_providers.dart';
 
@@ -137,9 +138,9 @@ class _PredictionsTabState extends ConsumerState<PredictionsTab> {
                           ref.invalidate(predictionsProvider),
                       child: ListView.separated(
                         physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                         itemCount: visible.length,
-                        separatorBuilder: (_, _) =>
-                            const Divider(height: 1, indent: 16),
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
                         itemBuilder: (_, index) =>
                             _PredictionTile(prediction: visible[index]),
                       ),
@@ -207,64 +208,91 @@ class _PredictionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final stats = <String>[
       if (prediction.confidencePct != null)
         'Confiance ${formatAmount(prediction.confidencePct)} %',
       if (prediction.expectedMovePct != null)
         '±${formatAmount(prediction.expectedMovePct)} %',
     ].join(' · ');
-    return ListTile(
-      title: Row(
-        children: <Widget>[
-          Flexible(
-            child: Text(
-              prediction.symbol,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-              overflow: TextOverflow.ellipsis,
+    return Card(
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () {
+          // Le routeur est capturé avant l'ouverture de la fiche modale :
+          // le contexte de la tuile ne doit pas être utilisé après fermeture.
+          final router = GoRouter.of(context);
+          showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            showDragHandle: true,
+            builder: (sheetContext) => _PredictionDetailSheet(
+              symbol: prediction.symbol,
+              onOpenStock: () {
+                Navigator.of(sheetContext).pop();
+                router.push('/marche/symbol/${prediction.symbol}');
+              },
             ),
-          ),
-          const SizedBox(width: 8),
-          _DirectionChip(prediction.direction),
-        ],
-      ),
-      // Le nom est renvoyé par le backend ; sinon pas de sous-titre.
-      subtitle: prediction.name != null
-          ? Text(prediction.name!, maxLines: 1, overflow: TextOverflow.ellipsis)
-          : null,
-      trailing: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: <Widget>[
-          PriceText(prediction.price, style: const TextStyle(fontSize: 15)),
-          if (stats.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 4),
-            Text(
-              stats,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.muted,
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: <Widget>[
+              CompanyLogo(symbol: prediction.symbol, size: 42),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      prediction.symbol,
+                      style: theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    // Le nom est renvoyé par le backend ; sinon rien.
+                    if (prediction.name != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          prediction.name!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: colors.muted),
+                        ),
+                      ),
+                    const SizedBox(height: 6),
+                    _DirectionChip(prediction.direction),
+                  ],
+                ),
               ),
-            ),
-          ],
-        ],
-      ),
-      onTap: () {
-        // Le routeur est capturé avant l'ouverture de la fiche modale :
-        // le contexte de la tuile ne doit pas être utilisé après fermeture.
-        final router = GoRouter.of(context);
-        showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          showDragHandle: true,
-          builder: (sheetContext) => _PredictionDetailSheet(
-            symbol: prediction.symbol,
-            onOpenStock: () {
-              Navigator.of(sheetContext).pop();
-              router.push('/marche/symbol/${prediction.symbol}');
-            },
+              const SizedBox(width: 8),
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  PriceText(prediction.price,
+                      style: theme.textTheme.titleSmall),
+                  if (stats.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      stats,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.muted,
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

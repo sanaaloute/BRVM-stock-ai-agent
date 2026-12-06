@@ -122,7 +122,7 @@ def test_router_model_is_used_for_nlu():
     captured: dict = {}
 
     class _Capture:
-        def invoke(self, messages):
+        def invoke(self, messages, config=None):
             from langchain_core.messages import AIMessage as _AM
             return _AM(content='{"intent": "general", "entities": {}, "suggested_worker": "general"}')
 

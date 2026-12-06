@@ -14,6 +14,14 @@ class BrokerNotFoundException implements Exception {
   String toString() => 'Courtier introuvable.';
 }
 
+/// 404 sur une obligation (symbole inconnu du marché obligataire).
+class BondNotFoundException implements Exception {
+  const BondNotFoundException();
+
+  @override
+  String toString() => 'Obligation introuvable.';
+}
+
 /// 502 sur la lecture d'un article : le backend n'a pas pu le récupérer.
 /// [message] porte le `detail` renvoyé par le serveur.
 class ArticleFetchException implements Exception {
@@ -36,6 +44,29 @@ class MarketRepository {
         .map(PalmaresStock.fromJson)
         .where((s) => s.symbol.isNotEmpty)
         .toList();
+  }
+
+  /// Obligations cotées à la BRVM (marché obligataire).
+  Future<List<BondEntry>> getBonds() async {
+    final response = await _api.get('${AppConfig.apiPrefix}/market/bonds');
+    return asMapList(asMap(response.data)['bonds'])
+        .map(BondEntry.fromJson)
+        .where((b) => b.symbol.isNotEmpty)
+        .toList();
+  }
+
+  /// Détail d'une obligation (404 → [BondNotFoundException]).
+  Future<BondEntry> getBond(String symbol) async {
+    try {
+      final response =
+          await _api.get('${AppConfig.apiPrefix}/market/bonds/$symbol');
+      return BondEntry.fromJson(asMap(asMap(response.data)['bond']));
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        throw const BondNotFoundException();
+      }
+      rethrow;
+    }
   }
 
   /// Dernier cours connu d'un titre (indicatif, ex. aide à la saisie).

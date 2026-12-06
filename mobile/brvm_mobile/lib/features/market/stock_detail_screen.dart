@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/format.dart';
 import '../../core/ui.dart';
+import '../../core/widgets/company_logo.dart';
 import 'stock_detail_models.dart';
 import 'stock_detail_providers.dart';
 
@@ -122,13 +123,15 @@ class _HeaderCard extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
+              CompanyLogo(symbol: detail.symbol, size: 52),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
                       detail.symbol,
-                      style: theme.textTheme.headlineMedium
+                      style: theme.textTheme.headlineSmall
                           ?.copyWith(fontWeight: FontWeight.bold),
                     ),
                     if (detail.companyName != null) ...<Widget>[

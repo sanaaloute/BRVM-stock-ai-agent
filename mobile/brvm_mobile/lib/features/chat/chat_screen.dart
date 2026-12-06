@@ -133,7 +133,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         },
                       ),
           ),
-          const Divider(height: 1),
           SafeArea(
             top: false,
             child: Padding(
@@ -148,16 +147,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       onSubmitted: (_) => _send(),
                       minLines: 1,
                       maxLines: 4,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         hintText: 'Posez votre question…',
-                        border: OutlineInputBorder(),
                         isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 12,
+                        ),
+                        // Champ « pilule » : rayon généreux façon messagerie.
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .outlineVariant,
+                          ),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide(
+                            color: Theme.of(context).colorScheme.primary,
+                            width: 1.6,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   IconButton.filled(
                     key: const Key('chat-send'),
+                    iconSize: 20,
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(46, 46),
+                    ),
                     onPressed: chat.isSending ? null : _send,
                     icon: const Icon(Icons.send),
                   ),
@@ -186,33 +211,128 @@ class _ChatHint extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final fetched = ref.watch(chatSuggestionsProvider).valueOrNull;
     final suggestions =
         (fetched == null || fetched.isEmpty) ? _fallback : fetched;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.smart_toy_outlined,
-                size: 56, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(height: 12),
-            Text(
-              'Posez vos questions à Kora : cotations, analyses, suggestions…',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge,
-            ),
-            const SizedBox(height: 20),
-            for (final suggestion in suggestions)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: ActionChip(
-                  label: Text(suggestion),
-                  onPressed: () => onSuggestion(suggestion),
-                ),
+    // Défilement si l'écran est bas (clavier ouvert, petit format) : le
+    // contenu défile au lieu de déborder, sinon il reste centré.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: constraints.hasBoundedHeight
+                ? constraints.maxHeight
+                : 0,
+          ),
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  // Avatar « halo » : double anneau dégradé + lueur discrète
+                  // (ref. new-design-ref, écran assistant).
+                  Container(
+                    width: 78,
+                    height: 78,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: <Color>[
+                          colors.primary.withValues(alpha: 0.55),
+                          colors.tertiary.withValues(alpha: 0.35),
+                        ],
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: colors.primary.withValues(alpha: 0.30),
+                          blurRadius: 28,
+                          spreadRadius: -6,
+                        ),
+                      ],
+                    ),
+                    child: Container(
+                      margin: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: theme.cardTheme.color ?? colors.surface,
+                      ),
+                      child: Icon(Icons.smart_toy_outlined,
+                          size: 36, color: colors.primary),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Kora',
+                    style: theme.textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Votre analyste BRVM : cotations, analyses, suggestions…',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium
+                        ?.copyWith(color: colors.muted),
+                  ),
+                  const SizedBox(height: 24),
+                  for (final suggestion in suggestions)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: _SuggestionBubble(
+                        text: suggestion,
+                        onTap: () => onSuggestion(suggestion),
+                      ),
+                    ),
+                ],
               ),
-          ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Suggestion en pleine largeur, façon bulle de message : texte et flèche —
+/// un tap remplit le champ de saisie.
+class _SuggestionBubble extends StatelessWidget {
+  const _SuggestionBubble({required this.text, required this.onTap});
+
+  final String text;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Material(
+      color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: colors.outlineVariant.withValues(alpha: 0.6),
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(text, style: theme.textTheme.bodyMedium),
+              ),
+              Icon(Icons.north_east, size: 14, color: colors.muted),
+            ],
+          ),
         ),
       ),
     );

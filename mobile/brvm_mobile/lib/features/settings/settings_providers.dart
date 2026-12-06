@@ -8,19 +8,47 @@ import '../../core/json_utils.dart';
 import '../../core/models/auth_user.dart';
 import '../../core/providers.dart';
 
-/// Quota d'utilisation du chat.
+/// Quota d'utilisation du chat + facturation (forfait et crédits IA quand le
+/// backend facture au token — provider OpenRouter ; `credits.enabled` sinon).
 class Quota {
-  const Quota({this.used, this.limit, this.exempt = false});
+  const Quota({
+    this.used,
+    this.limit,
+    this.exempt = false,
+    this.tier,
+    this.creditsEnabled = false,
+    this.creditsBalance,
+    this.monthlyCredits,
+    this.creditsResetAt,
+  });
 
-  factory Quota.fromJson(Map<String, dynamic> json) => Quota(
-        used: asInt(json['used']),
-        limit: asInt(json['limit']),
-        exempt: asBool(json['exempt']),
-      );
+  factory Quota.fromJson(Map<String, dynamic> json) {
+    final credits = asMap(json['credits']);
+    return Quota(
+      used: asInt(json['used']),
+      limit: asInt(json['limit']),
+      exempt: asBool(json['exempt']),
+      tier: asString(json['tier']),
+      creditsEnabled: asBool(credits['enabled']),
+      creditsBalance: asDouble(credits['balance']),
+      monthlyCredits: asDouble(credits['monthly_credits']),
+      creditsResetAt: asString(credits['reset_at']),
+    );
+  }
 
   final int? used;
   final int? limit;
   final bool exempt;
+
+  /// Forfait courant : free | standard | pro (null quand les crédits sont
+  /// désactivés — dev).
+  final String? tier;
+  final bool creditsEnabled;
+  final double? creditsBalance;
+  final double? monthlyCredits;
+
+  /// Date ISO de renouvellement du solde (vide si inconnue).
+  final String? creditsResetAt;
 }
 
 class SettingsRepository {

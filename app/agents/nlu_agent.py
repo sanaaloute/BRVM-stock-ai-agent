@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 
 logger = logging.getLogger(__name__)
 from app.models.llm import get_agent_llm
@@ -245,7 +246,7 @@ def _history_for_nlu(messages: list) -> list:
     return history[-10:]
 
 
-def run_nlu_node(state: dict, model: str) -> dict:
+def run_nlu_node(state: dict, model: str, run_config: RunnableConfig | None = None) -> dict:
     logger.info("[GRAPH] node=nlu start")
     messages = state.get("messages") or []
     user_text = _extract_user_text(messages)
@@ -281,7 +282,7 @@ def run_nlu_node(state: dict, model: str) -> dict:
     prompt_messages = [SystemMessage(content=system)] + history + [
         HumanMessage(content=f"Current user message: {user_text}")
     ]
-    reply = llm.invoke(prompt_messages)
+    reply = llm.invoke(prompt_messages, config=run_config)
     content = reply.content if hasattr(reply, "content") else str(reply)
     logger.info("[NLU] raw reply: %r", str(content)[:300])
     structured_data, clarification = _parse_nlu_response(content)
@@ -312,7 +313,8 @@ def run_nlu_node(state: dict, model: str) -> dict:
 
 
 def create_nlu_node(model: str):
-    def node(state: dict) -> dict:
-        return run_nlu_node(state, model)
+    def node(state: dict, config: RunnableConfig | None = None) -> dict:
+        # config carries the per-request metering callback (UsageCollector).
+        return run_nlu_node(state, model, run_config=config)
 
     return node

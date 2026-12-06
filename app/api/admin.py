@@ -108,13 +108,17 @@ def admin_login(body: LoginBody, request: Request, response: Response) -> dict:
         raise HTTPException(status_code=401, detail="Invalid credentials.")
     # Browser session: the same token rides an HttpOnly cookie so the dashboard
     # and docs pages work across tabs/navigation without JS token handling.
+    # Secure when the visitor is on TLS — detected via the ingress header
+    # (the origin itself speaks plain HTTP inside the private network, so
+    # request.url.scheme is useless behind the tunnel).
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").strip().lower()
     response.set_cookie(
         _COOKIE_NAME,
         session["token"],
         max_age=config.ADMIN_TOKEN_TTL_SECONDS,
         httponly=True,
         samesite="strict",
-        secure=request.url.scheme == "https",
+        secure=forwarded_proto == "https" or request.url.scheme == "https",
         path="/",
     )
     return session
@@ -166,6 +170,7 @@ def admin_user_detail(user_id: uuid.UUID) -> dict:
 def admin_user_deactivate(user_id: uuid.UUID) -> dict:
     if not admin_service.set_user_active(user_id, False):
         raise HTTPException(status_code=404, detail="User not found.")
+    logger.info("audit admin.user.deactivate user_id=%s", user_id)
     return {"ok": True, "is_active": False}
 
 
@@ -173,6 +178,7 @@ def admin_user_deactivate(user_id: uuid.UUID) -> dict:
 def admin_user_activate(user_id: uuid.UUID) -> dict:
     if not admin_service.set_user_active(user_id, True):
         raise HTTPException(status_code=404, detail="User not found.")
+    logger.info("audit admin.user.activate user_id=%s", user_id)
     return {"ok": True, "is_active": True}
 
 
@@ -181,6 +187,7 @@ def admin_user_reset_quota(user_id: uuid.UUID) -> dict:
     deleted = admin_service.reset_user_quota(user_id)
     if deleted is None:
         raise HTTPException(status_code=404, detail="User not found.")
+    logger.info("audit admin.user.reset_quota user_id=%s cleared=%d", user_id, deleted)
     return {"ok": True, "cleared": deleted}
 
 
@@ -188,15 +195,17 @@ def admin_user_reset_quota(user_id: uuid.UUID) -> dict:
 def admin_user_delete(user_id: uuid.UUID) -> dict:
     if not admin_service.delete_user(user_id):
         raise HTTPException(status_code=404, detail="User not found.")
+    logger.info("audit admin.user.delete user_id=%s", user_id)
     return {"ok": True}
 
 
 # Security headers for the dashboard page: everything is inline (no external
-# assets), so the CSP can be tight — API calls go to same origin only.
+# assets) except the vendored Swagger UI bundle served from the same origin,
+# so the CSP stays tight — API calls go to same origin only.
 _PAGE_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-        "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; "
+        "img-src data: 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -204,20 +213,10 @@ _PAGE_HEADERS = {
     "Cache-Control": "no-store",
 }
 
-# The docs page is Swagger UI. The assets are vendored under app/admin/docs-assets
-# (the CDN is unreliable on some networks and the page must work anywhere the
-# dashboard works); the spec and any "try it" calls go to same origin.
+# The Swagger UI bundle is vendored under app/admin/docs-assets (the CDN is
+# unreliable on some networks and the dashboard must work anywhere); it loads
+# from the dashboard's docs tab and the spec comes from /admin/openapi.json.
 _DOCS_ASSETS = _DASHBOARD_HTML.parent / "docs-assets"
-_DOCS_HEADERS = {
-    "Content-Security-Policy": (
-        "default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; "
-        "img-src data: 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
-    ),
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
-    "Cache-Control": "no-store",
-}
 
 
 @router.get("/admin", include_in_schema=False)
@@ -236,6 +235,12 @@ def admin_page() -> HTMLResponse:
     return HTMLResponse(content=html, headers=_PAGE_HEADERS)
 
 
+@router.get("/admin/docs", dependencies=[AdminDep], include_in_schema=False)
+def admin_docs_redirect() -> RedirectResponse:
+    """The Swagger UI lives inside the dashboard now (single admin page)."""
+    return RedirectResponse(url="/admin/dashboard#docs", status_code=308)
+
+
 @router.get("/admin/docs-assets/swagger-ui-bundle.js", dependencies=[AdminDep], include_in_schema=False)
 def admin_docs_js() -> FileResponse:
     return FileResponse(_DOCS_ASSETS / "swagger-ui-bundle.js", media_type="text/javascript",
@@ -246,25 +251,6 @@ def admin_docs_js() -> FileResponse:
 def admin_docs_css() -> FileResponse:
     return FileResponse(_DOCS_ASSETS / "swagger-ui.css", media_type="text/css",
                         headers={"Cache-Control": "private, max-age=86400"})
-
-
-@router.get("/admin/docs", dependencies=[AdminDep], include_in_schema=False)
-def admin_docs() -> HTMLResponse:
-    """Developer API docs (Swagger UI). The public /docs is disabled — these
-    docs exist only behind the admin session."""
-    from fastapi.openapi.docs import get_swagger_ui_html
-
-    response = get_swagger_ui_html(
-        openapi_url="/admin/openapi.json",
-        title="Kora Bourse — API docs",
-        swagger_js_url="/admin/docs-assets/swagger-ui-bundle.js",
-        swagger_css_url="/admin/docs-assets/swagger-ui.css",
-        swagger_favicon_url="",
-        init_oauth=None,
-    )
-    for key, value in _DOCS_HEADERS.items():
-        response.headers[key] = value
-    return response
 
 
 @router.get("/admin/openapi.json", dependencies=[AdminDep], include_in_schema=False)

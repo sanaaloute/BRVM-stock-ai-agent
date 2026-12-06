@@ -1,6 +1,9 @@
 """User database: portfolio, tracking list, price targets, daily usage,
 digest subscriptions, score snapshots. BRVM only.
 
+Les erreurs de base de données ne sont jamais renvoyées au client : les détails
+(SQL, contraintes, chemins internes) restent dans les logs du serveur.
+
 Persistence: SQLAlchemy (app/db) — PostgreSQL when config.DATABASE_URL is set
 (production / docker compose), else a local SQLite file at DB_PATH. The schema
 is managed by Alembic (app/db/migrations) and applied lazily once per target,
@@ -11,6 +14,8 @@ All public functions keep identical signatures on both backends.
 from __future__ import annotations
 
 import json
+import logging
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -22,9 +27,26 @@ from app.db import engine as db_engine
 from app.db import migrate as db_migrate
 from app.db import models
 from app.utils._data import fetch_palmares, load_price_on_or_before, load_series
-from app.utils.brvm_companies import get_symbol_to_sector, get_valid_symbols
+from app.utils.brvm_bonds import asset_type_for, get_bond_metadata, get_valid_bond_symbols
+from app.utils.brvm_companies import get_symbol_to_name, get_symbol_to_sector, get_valid_symbols
+
+logger = logging.getLogger(__name__)
+
+# Message générique renvoyé au client quand la base échoue (le détail reste
+# dans les logs serveur).
+_DB_ERROR = "Service momentanément indisponible. Réessayez dans quelques instants."
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "brvm_bot.db"
+
+
+def _valid_symbols_all() -> set[str]:
+    """Stocks + obligations (bonds): every symbol users may hold or track."""
+    return get_valid_symbols() | get_valid_bond_symbols()
+
+
+def get_valid_symbols_all() -> set[str]:
+    """Public union of stock and bond symbols (mobile API validation gates)."""
+    return _valid_symbols_all()
 
 
 # --- Engine / schema plumbing ---
@@ -122,6 +144,339 @@ def decrement_daily_usage(user_id: str) -> None:
         )
 
 
+# --- AI credits / subscription tiers (app.services.pricing + tiers) ---
+def get_credit_state(principal_id: int) -> dict[str, Any] | None:
+    """Credit balance/cycle for one user, lazily (re)initialised.
+
+    Opens the tier's 30-day cycle on first use, renews the allotment once the
+    cycle elapsed, and downgrades an expired paid tier to free (reopening the
+    cycle at the free allotment immediately rather than keeping a paid-tier
+    balance until the old reset date). Credits do not roll over between
+    periods. Returns None when the DB fails — callers must treat None as "do
+    not enforce" so a metering outage never blocks the answer path.
+    """
+    from app.services import tiers
+
+    try:
+        get_or_create_user(principal_id)
+        with db_engine.session_scope() as s:
+            row = s.execute(
+                select(models.User).where(models.User.telegram_id == principal_id)
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            now = datetime.now(timezone.utc)
+            now_iso = now.isoformat()
+            updates: dict[str, Any] = {}
+            tier = (row.tier or "free").strip().lower()
+            canonical = tiers.normalize_tier(tier)
+            if tier != canonical:
+                tier = canonical
+                updates["tier"] = canonical
+            expires = row.tier_expires_at or ""
+            if tier != "free" and expires and expires <= now_iso:
+                tier = "free"
+                updates["tier"] = "free"
+                updates["tier_expires_at"] = ""
+            allotment = float(tiers.get_tier(tier).get("monthly_credits", 0) or 0)
+            balance = row.credits_balance
+            reset_at = row.credits_reset_at or ""
+            if "tier" in updates or balance is None or (reset_at and reset_at <= now_iso):
+                balance = allotment
+                reset_at = (now + timedelta(days=30)).isoformat()
+                updates["credits_balance"] = balance
+                updates["credits_reset_at"] = reset_at
+            if updates:
+                s.execute(
+                    update(models.User)
+                    .where(models.User.telegram_id == principal_id)
+                    .values(**updates)
+                )
+            return {
+                "balance": float(balance),
+                "reset_at": reset_at,
+                "tier": tier,
+                "monthly_credits": allotment,
+            }
+    except Exception:
+        logger.warning("get_credit_state failed", exc_info=True)
+        return None
+
+
+def set_tier(principal_id: int, tier: str, *, days: int = 30) -> None:
+    """Change a user's subscription tier and open a fresh credit cycle.
+
+    Used by the payment webhook and admin grants: the new tier's allotment is
+    available immediately and the paid tier expires ``days`` from now (the
+    free tier never expires).
+    """
+    from app.services import tiers
+
+    tier_value = tiers.normalize_tier(tier)
+    allotment = float(tiers.get_tier(tier_value).get("monthly_credits", 0) or 0)
+    now = datetime.now(timezone.utc)
+    expires = "" if tier_value == "free" else (now + timedelta(days=days)).isoformat()
+    get_or_create_user(principal_id)
+    with db_engine.session_scope() as s:
+        s.execute(
+            update(models.User)
+            .where(models.User.telegram_id == principal_id)
+            .values(
+                tier=tier_value,
+                tier_expires_at=expires,
+                credits_balance=allotment,
+                credits_reset_at=(now + timedelta(days=30)).isoformat(),
+            )
+        )
+
+
+def get_today_token_usage(user_id: str) -> int:
+    """Tokens (in + out) consumed today by this user key (anti-abuse backstop)."""
+    _ensure_ready()
+    with db_engine.session_scope() as s:
+        row = s.execute(
+            select(models.UsageDaily.tokens_in, models.UsageDaily.tokens_out).where(
+                models.UsageDaily.user_id == str(user_id),
+                models.UsageDaily.day == _today_utc(),
+            )
+        ).first()
+        return int((row[0] or 0) + (row[1] or 0)) if row else 0
+
+
+def record_ai_usage(user_id: str, principal_id: int, tokens_in: int, tokens_out: int, credits: float = 0.0) -> None:
+    """Upsert today's usage row (tokens + credits + one request) and debit the
+    credit balance in the same transaction, opening the cycle first when the
+    balance was never initialised. Never raises: metering must not break the
+    answer path. Zero-token calls still count one request in the history.
+    """
+    from app.services import tiers
+
+    try:
+        get_or_create_user(principal_id)
+        today = _today_utc()
+        cutoff = (datetime.now(timezone.utc).date() - timedelta(days=90)).isoformat()
+        t = models.UsageDaily.__table__
+        with db_engine.session_scope() as s:
+            row = s.execute(
+                select(models.UsageDaily).where(
+                    t.c.user_id == str(user_id), t.c.day == today
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                s.execute(
+                    t.insert().values(
+                        user_id=str(user_id),
+                        day=today,
+                        count=1,
+                        tokens_in=max(0, tokens_in),
+                        tokens_out=max(0, tokens_out),
+                        credits=max(0.0, credits),
+                    )
+                )
+            else:
+                s.execute(
+                    update(models.UsageDaily)
+                    .where(t.c.user_id == str(user_id), t.c.day == today)
+                    .values(
+                        count=t.c.count + 1,
+                        tokens_in=t.c.tokens_in + max(0, tokens_in),
+                        tokens_out=t.c.tokens_out + max(0, tokens_out),
+                        credits=t.c.credits + max(0.0, credits),
+                    )
+                )
+            if credits > 0:
+                user = s.execute(
+                    select(models.User).where(models.User.telegram_id == principal_id)
+                ).scalar_one_or_none()
+                if user is not None:
+                    balance = user.credits_balance
+                    if balance is None:
+                        balance = float(
+                            tiers.get_tier(user.tier or "free").get("monthly_credits", 0) or 0
+                        )
+                    s.execute(
+                        update(models.User)
+                        .where(models.User.telegram_id == principal_id)
+                        .values(credits_balance=max(0.0, float(balance) - credits))
+                    )
+            s.execute(delete(models.UsageDaily).where(models.UsageDaily.day < cutoff))
+    except Exception:
+        logger.warning("record_ai_usage failed", exc_info=True)
+
+
+# --- Payments (subscription purchases via YengaPay) ---
+def _iso(value: Any) -> str:
+    """ISO string for datetime-or-string columns (SQLite returns datetimes)."""
+    if value is None:
+        return ""
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def _payment_row(r: Any) -> dict[str, Any]:
+    """Normalize a payments row into the API payload shape (no raw_json)."""
+    return {
+        "id": r.id,
+        "principal_id": int(r.principal_id),
+        "reference": r.reference or "",
+        "intent_id": r.intent_id or "",
+        "tier_target": r.tier_target or "",
+        "amount_xof": int(r.amount_xof or 0),
+        "status": r.status or "pending",
+        "checkout_url": r.checkout_url or "",
+        "transaction_id": getattr(r, "transaction_id", "") or "",
+        "created_at": _iso(r.created_at),
+        "paid_at": getattr(r, "paid_at", "") or "",
+    }
+
+
+def create_payment(principal_id: int, record: dict[str, Any]) -> dict[str, Any] | None:
+    """Insert one pending purchase; returns it (None on DB failure)."""
+    try:
+        get_or_create_user(principal_id)
+        row = {
+            "id": record.get("id") or uuid.uuid4().hex,
+            "principal_id": principal_id,
+            "reference": record["reference"],
+            "intent_id": record.get("intent_id", ""),
+            "tier_target": record.get("tier_target", ""),
+            "amount_xof": int(record.get("amount_xof", 0)),
+            "status": "pending",
+            "checkout_url": record.get("checkout_url", ""),
+            "transaction_id": "",
+            "raw_json": record.get("raw_json", ""),
+            "paid_at": "",
+        }
+        with db_engine.session_scope() as s:
+            s.execute(models.Payment.__table__.insert().values(**row))
+        return {
+            "id": row["id"],
+            "principal_id": principal_id,
+            "reference": row["reference"],
+            "intent_id": row["intent_id"],
+            "tier_target": row["tier_target"],
+            "amount_xof": row["amount_xof"],
+            "status": "pending",
+            "checkout_url": row["checkout_url"],
+            "transaction_id": "",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "paid_at": "",
+        }
+    except Exception:
+        logger.warning("create_payment failed", exc_info=True)
+        return None
+
+
+def get_payment_by_reference(reference: str) -> dict[str, Any] | None:
+    """Look up one purchase by its merchant reference (None when missing)."""
+    if not reference:
+        return None
+    _ensure_ready()
+    with db_engine.session_scope() as s:
+        row = s.execute(
+            select(models.Payment).where(models.Payment.reference == reference)
+        ).scalar_one_or_none()
+        return _payment_row(row) if row else None
+
+
+def get_payment_for_user(payment_id: str, principal_id: int) -> dict[str, Any] | None:
+    """Owner-scoped lookup; None when not found/foreign."""
+    if not payment_id:
+        return None
+    _ensure_ready()
+    with db_engine.session_scope() as s:
+        row = s.execute(
+            select(models.Payment).where(
+                models.Payment.id == payment_id,
+                models.Payment.principal_id == principal_id,
+            )
+        ).scalar_one_or_none()
+        return _payment_row(row) if row else None
+
+
+def list_payments(principal_id: int, limit: int = 50) -> list[dict[str, Any]]:
+    """Newest-first purchases of one user."""
+    _ensure_ready()
+    with db_engine.session_scope() as s:
+        rows = s.execute(
+            select(models.Payment)
+            .where(models.Payment.principal_id == principal_id)
+            .order_by(models.Payment.created_at.desc())
+            .limit(limit)
+        ).scalars().all()
+        return [_payment_row(r) for r in rows]
+
+
+def update_payment_checkout(
+    payment_id: str, *, checkout_url: str, intent_id: str = "", raw_json: str = ""
+) -> bool:
+    """Attach the hosted-checkout URL (and provider intent id) to a row."""
+    _ensure_ready()
+    with db_engine.session_scope() as s:
+        res = s.execute(
+            update(models.Payment)
+            .where(models.Payment.id == payment_id)
+            .values(checkout_url=checkout_url, intent_id=intent_id, raw_json=raw_json)
+        )
+        return bool(res.rowcount)
+
+
+def transition_payment_status(
+    reference: str, status: str, *, transaction_id: str = "", raw_json: str = ""
+) -> tuple[dict[str, Any] | None, bool]:
+    """Status update with idempotency: returns (row, transitioned).
+
+    ``paid`` is terminal — a paid row never transitions again (replay of a
+    DONE webhook must not re-grant the tier). failed/cancelled rows may still
+    transition to paid (the user can retry on the same checkout link).
+    Unknown references return (None, False).
+    """
+    if not reference or status not in ("pending", "paid", "failed", "cancelled"):
+        return None, False
+    _ensure_ready()
+    with db_engine.session_scope() as s:
+        row = s.execute(
+            select(models.Payment).where(models.Payment.reference == reference)
+        ).scalar_one_or_none()
+        if row is None:
+            return None, False
+        current = row.status or "pending"
+        if current == "paid" or current == status:
+            return _payment_row(row), False
+        values: dict[str, Any] = {"status": status}
+        if transaction_id:
+            values["transaction_id"] = transaction_id
+        if raw_json:
+            values["raw_json"] = raw_json
+        if status == "paid":
+            values["paid_at"] = datetime.now(timezone.utc).isoformat()
+        s.execute(update(models.Payment).where(models.Payment.id == row.id).values(**values))
+        updated = _payment_row(row)
+        updated.update({k: v for k, v in values.items() if k != "raw_json"})
+        return updated, True
+
+
+def cancel_stale_pending_payments(days: int = 7) -> int:
+    """Mark pending purchases older than `days` as cancelled — abandoned
+    checkouts (YengaPay checkout sessions expire well before that). Rows are
+    kept for the audit trail; only their status changes. Returns the count."""
+    if days <= 0:
+        return 0
+    _ensure_ready()
+    # Naive UTC: SQLite DATETIME stores tz-less ISO text; Postgres assumes the
+    # session tz (UTC on our deployments) for naive timestamps.
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).replace(tzinfo=None)
+    with db_engine.session_scope() as s:
+        res = s.execute(
+            update(models.Payment)
+            .where(
+                models.Payment.status == "pending",
+                models.Payment.created_at < cutoff,
+            )
+            .values(status="cancelled")
+        )
+        return int(res.rowcount or 0)
+
+
 # --- Users / welcome message ---
 def get_or_create_user(telegram_id: int) -> None:
     """Ensure user exists."""
@@ -160,8 +515,8 @@ def portfolio_add(telegram_id: int, symbol: str, buy_price: float, buy_date: str
     get_or_create_user(telegram_id)
     symbol = (symbol or "").strip().upper()
     sgi_name = (sgi or "Non affecté").strip() or "Non affecté"
-    if symbol not in get_valid_symbols():
-        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté."}
+    if symbol not in _valid_symbols_all():
+        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté (action ou obligation)."}
     try:
         d = date.fromisoformat(buy_date.strip()[:10])
         buy_date_str = d.isoformat()
@@ -182,8 +537,9 @@ def portfolio_add(telegram_id: int, symbol: str, buy_price: float, buy_date: str
                 )
             )
         return {"ok": True, "message": f"Achat enregistré : {symbol} : {quantity} @ {buy_price} F CFA le {buy_date_str}."}
-    except SQLAlchemyError as e:
-        return {"ok": False, "error": str(e)}
+    except SQLAlchemyError:
+        logger.exception("Database write failed")
+        return {"ok": False, "error": _DB_ERROR}
 
 
 def portfolio_list(telegram_id: int) -> list[dict[str, Any]]:
@@ -300,7 +656,15 @@ def portfolio_lot_remove(telegram_id: int, lot_id: int) -> dict[str, Any]:
 def _current_price(symbol: str) -> float | None:
     """Live quote from the palmarès; on a closed market (weekend / before the
     ~15:00 GMT close) cours_actuel is empty — fall back to cours_veille, then
-    to the last close from the time series."""
+    to the last close from the time series. Bonds (obligations) are priced from
+    the daily obligations snapshot instead."""
+    if asset_type_for(symbol) == "bond":
+        from app.services import market_data
+
+        for row in market_data.get_snapshot(asset_type="bond"):
+            if (row.get("symbol") or "").strip().upper() == symbol:
+                return row.get("cours_actuel") or row.get("cours_veille")
+        return None
     stocks = fetch_palmares(period="veille", progression="tout")
     for s in stocks:
         if (s.get("symbol") or "").strip().upper() == symbol:
@@ -326,6 +690,8 @@ def portfolio_with_prices(telegram_id: int, sgi: str | None = None) -> list[dict
     if sgi is not None:
         positions = [pos for pos in positions if (pos.get("sgi") or "Non affecté") == sgi]
     sectors = get_symbol_to_sector()
+    names = get_symbol_to_name()
+    bond_meta = get_bond_metadata()
     rows = []
     for pos in positions:
         sym = pos["symbol"]
@@ -336,9 +702,13 @@ def portfolio_with_prices(telegram_id: int, sgi: str | None = None) -> list[dict
         gain_pct = None
         if current is not None and avg:
             gain_pct = round((current - avg) / avg * 100, 2)
+        kind = asset_type_for(sym)
+        company_name = (bond_meta.get(sym) or {}).get("name") if kind == "bond" else names.get(sym)
         rows.append({
             "symbol": sym,
             "sgi": pos.get("sgi") or "Non affecté",
+            "asset_type": kind,
+            "company_name": company_name or "",
             "sector": sectors.get(sym, ""),
             "quantity": pos["quantity"],
             "avg_buy_price": avg,
@@ -358,8 +728,8 @@ def portfolio_dividend_add(telegram_id: int, symbol: str, amount: float, payment
     get_or_create_user(telegram_id)
     symbol = (symbol or "").strip().upper()
     sgi_name = (sgi or "Non affecté").strip() or "Non affecté"
-    if symbol not in get_valid_symbols():
-        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté."}
+    if symbol not in _valid_symbols_all():
+        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté (action ou obligation)."}
     try:
         payment_day = date.fromisoformat(payment_date.strip()[:10]).isoformat()
         dividend_amount = float(amount)
@@ -385,8 +755,9 @@ def portfolio_dividend_add(telegram_id: int, symbol: str, amount: float, payment
             "id": dividend_id,
             "message": f"Dividende enregistré : {symbol} : {dividend_amount:g} F CFA le {payment_day}.",
         }
-    except SQLAlchemyError as e:
-        return {"ok": False, "error": str(e)}
+    except SQLAlchemyError:
+        logger.exception("Database write failed")
+        return {"ok": False, "error": _DB_ERROR}
 
 
 def portfolio_dividends_total(telegram_id: int, sgi: str | None = None) -> float:
@@ -425,6 +796,7 @@ def portfolio_dividends_list(telegram_id: int, sgi: str | None = None) -> list[d
             "id": row["id"],
             "symbol": row["symbol"],
             "sgi": row["sgi"] or "Non affecté",
+            "asset_type": asset_type_for(row["symbol"] or ""),
             "amount": float(row["amount"]),
             "payment_date": row["payment_date"],
             "sector": sectors.get((row["symbol"] or "").strip().upper(), ""),
@@ -439,8 +811,8 @@ def portfolio_dividend_update(telegram_id: int, dividend_id: int, *, symbol: str
     values: dict[str, Any] = {}
     if symbol is not None:
         sym = symbol.strip().upper()
-        if sym not in get_valid_symbols():
-            return {"ok": False, "error": f"{sym} n'est pas un symbole BRVM coté."}
+        if sym not in _valid_symbols_all():
+            return {"ok": False, "error": f"{sym} n'est pas un symbole BRVM coté (action ou obligation)."}
         values["symbol"] = sym
     if sgi is not None:
         values["sgi"] = sgi.strip() or "Non affecté"
@@ -581,7 +953,7 @@ def portfolio_apply_import(telegram_id: int, content_hash: str, transactions: li
         return {"ok": False, "error": "Aucune transaction à appliquer."}
 
     cleaned = []
-    valid_symbols = get_valid_symbols()
+    valid_symbols = _valid_symbols_all()
     for candidate in transactions:
         symbol = str(candidate.get("symbol") or "").strip().upper()
         side = candidate.get("side")
@@ -683,8 +1055,12 @@ def portfolio_apply_import(telegram_id: int, content_hash: str, transactions: li
         }
     except IntegrityError:
         return {"ok": False, "error": "already_imported"}
-    except (ValueError, SQLAlchemyError) as exc:
+    except ValueError as exc:
+        # Messages intentionnels en français (ex. survente d'une position).
         return {"ok": False, "error": str(exc)}
+    except SQLAlchemyError:
+        logger.exception("portfolio_apply_import failed")
+        return {"ok": False, "error": _DB_ERROR}
 
 
 def portfolio_history(telegram_id: int, days: int = 90, sgi: str | None = None) -> list[dict[str, Any]]:
@@ -852,8 +1228,8 @@ def tracking_list(telegram_id: int) -> list[dict[str, Any]]:
 
 def tracking_add(telegram_id: int, symbol: str) -> dict[str, Any]:
     symbol = (symbol or "").strip().upper()
-    if symbol not in get_valid_symbols():
-        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté."}
+    if symbol not in _valid_symbols_all():
+        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté (action ou obligation)."}
     get_or_create_user(telegram_id)
     stmt = _dialect_insert(models.Tracking.__table__).values(
         telegram_id=telegram_id, symbol=symbol
@@ -862,8 +1238,9 @@ def tracking_add(telegram_id: int, symbol: str) -> dict[str, Any]:
         with db_engine.session_scope() as s:
             s.execute(stmt.on_conflict_do_nothing())
         return {"ok": True, "message": f"{symbol} ajouté à votre liste de suivi."}
-    except SQLAlchemyError as e:
-        return {"ok": False, "error": str(e)}
+    except SQLAlchemyError:
+        logger.exception("Database write failed")
+        return {"ok": False, "error": _DB_ERROR}
 
 
 def tracking_remove(telegram_id: int, symbol: str) -> dict[str, Any]:
@@ -884,8 +1261,8 @@ def tracking_remove(telegram_id: int, symbol: str) -> dict[str, Any]:
 # --- Target alerts ---
 def target_add(telegram_id: int, symbol: str, target_price: float, direction: str = "above") -> dict[str, Any]:
     symbol = (symbol or "").strip().upper()
-    if symbol not in get_valid_symbols():
-        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté."}
+    if symbol not in _valid_symbols_all():
+        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté (action ou obligation)."}
     if target_price <= 0:
         return {"ok": False, "error": "Le prix cible doit être positif."}
     direction = (direction or "above").strip().lower()
@@ -904,8 +1281,9 @@ def target_add(telegram_id: int, symbol: str, target_price: float, direction: st
             )
         dir_fr = "au-dessus" if direction == "above" else "en dessous"
         return {"ok": True, "message": f"Alerte définie : notification quand {symbol} atteint {target_price} F CFA ({dir_fr})."}
-    except SQLAlchemyError as e:
-        return {"ok": False, "error": str(e)}
+    except SQLAlchemyError:
+        logger.exception("Database write failed")
+        return {"ok": False, "error": _DB_ERROR}
 
 
 def target_list(telegram_id: int) -> list[dict[str, Any]]:
@@ -1061,8 +1439,9 @@ def digest_set(telegram_id: int, frequency: str) -> dict[str, Any]:
             s.execute(stmt)
         freq_fr = "quotidien" if frequency == "daily" else "hebdomadaire"
         return {"ok": True, "message": f"Digest {freq_fr} activé : vous recevrez un résumé du marché BRVM."}
-    except SQLAlchemyError as e:
-        return {"ok": False, "error": str(e)}
+    except SQLAlchemyError:
+        logger.exception("Database write failed")
+        return {"ok": False, "error": _DB_ERROR}
 
 
 def digest_get(telegram_id: int) -> dict[str, Any] | None:

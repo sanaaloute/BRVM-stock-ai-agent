@@ -48,20 +48,29 @@ After pulling code changes or editing `.env`:
 ./scripts/update.sh
 ```
 
-The API uses the hosted Afrikia LLM provider
-(`https://afrikia.neobytech.net/v1`, OpenAI-compatible); no local LLM
-installation is needed. Set `AFRIKIA_API_KEY` in `.env` (required — compose
-fails fast without it). The model defaults to `nemotron-3-nano`; override it with
-`AFRIKIA_MODEL` in `.env`, and list backups tried when the primary model is
-unavailable in `AFRIKIA_FALLBACK_MODELS` (comma-separated). Check connectivity
-from the API container with:
+The API supports two LLM providers (`LLM_PROVIDER` in `.env`):
+
+- **`afrikia` (default, dev)** — the hosted Afrikia provider
+  (`https://afrikia.neobytech.net/v1`, OpenAI-compatible); no local LLM
+  installation is needed. Set `AFRIKIA_API_KEY` in `.env` (required — compose
+  fails fast without it). The model defaults to `nemotron-3-nano`; override it with
+  `AFRIKIA_MODEL` in `.env`, and list backups tried when the primary model is
+  unavailable in `AFRIKIA_FALLBACK_MODELS` (comma-separated).
+- **`openrouter` (production)** — per-token billing via OpenRouter. Set
+  `OPENROUTER_API_KEY`; the primary model defaults to
+  `deepseek/deepseek-chat-v3.1` (`OPENROUTER_MODEL`) and the deep-analysis
+  agents run on `SYNTHESIS_MODEL` (default `anthropic/claude-sonnet-4.5`).
+  This mode turns on AI-credit metering and the free/standard/pro
+  subscription tiers (YengaPay Mobile Money payments) — see `AI_CREDITS.md`.
+
+Check connectivity from the API container with:
 
 ```bash
 docker compose exec api python -c "import os, urllib.request; r=urllib.request.Request(os.environ.get('AFRIKIA_BASE_URL', 'https://afrikia.neobytech.net/v1') + '/models', headers={'Authorization': 'Bearer ' + os.environ['AFRIKIA_API_KEY']}); print(urllib.request.urlopen(r, timeout=5).status)"
 ```
 
 `LLM_REQUEST_TIMEOUT` controls the request timeout, but increasing it will not
-fix an unreachable Afrikia endpoint.
+fix an unreachable LLM endpoint.
 
 The API is published on localhost by default. For the mobile app, public
 ingress goes through the bundled Cloudflare Tunnel: set `CLOUDFLARE_TUNNEL_TOKEN`

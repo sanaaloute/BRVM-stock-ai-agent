@@ -5,6 +5,7 @@ import '../../core/api_client.dart';
 import '../../core/config.dart';
 import '../../core/json_utils.dart';
 import '../../core/providers.dart';
+import '../../core/ui.dart' show isCleanUserMessage;
 
 /// Titre suivi dans la watchlist.
 class WatchlistEntry {
@@ -23,8 +24,15 @@ class WatchlistEntry {
 /// Extrait le message `detail` d'une réponse d'erreur Dio.
 String? dioDetailMessage(DioException error) {
   final detail = asMap(error.response?.data)['detail'];
-  if (detail is Map) return asString(detail['message']);
-  return asString(detail);
+  if (detail is Map) {
+    final message = asString(detail['message']);
+    return message != null && isCleanUserMessage(message) ? message : null;
+  }
+  // 422 FastAPI : liste brute de violations → message français lisible.
+  if (detail is List) return friendlyValidationMessage(detail);
+  final message = asString(detail);
+  // Ne jamais relayer un détail technique (URL interne, pile d'appels…).
+  return message != null && isCleanUserMessage(message) ? message : null;
 }
 
 class WatchlistRepository {
@@ -83,9 +91,18 @@ class WatchlistNotifier extends AsyncNotifier<List<WatchlistEntry>> {
   }
 
   Future<void> remove(String symbol) async {
+    // Suppression optimiste (même contrainte Dismissible que les alertes) :
+    // retrait immédiat de la liste, rechargement restaurateur en cas d'échec.
+    final current = state.valueOrNull;
+    if (current != null) {
+      state = AsyncData(<WatchlistEntry>[
+        for (final entry in current)
+          if (entry.symbol != symbol) entry,
+      ]);
+    }
     try {
       await ref.read(watchlistRepositoryProvider).remove(symbol);
-    } finally {
+    } catch (_) {
       ref.invalidateSelf();
     }
   }

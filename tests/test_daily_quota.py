@@ -54,6 +54,9 @@ def _pin_agent_and_key():
     old_db_path = user_db.DB_PATH
     chat_mod.run_agent = _ok_agent
     config.API_SECRET_KEY = "k"
+    # These tests assert the legacy daily request quota: pin credits off
+    # (a local .env with CREDITS_ENABLED=true must not flip the policy).
+    config.CREDITS_ENABLED = False
     user_db.DB_PATH = _tmp
     try:
         yield

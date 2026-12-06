@@ -6,6 +6,7 @@ import 'api_client.dart';
 import 'config.dart';
 import 'json_utils.dart';
 import 'models/auth_user.dart';
+import 'ui.dart' show isCleanUserMessage;
 
 /// Encapsule les appels d'authentification de l'API
 /// (identifiant + mot de passe ; plus de code OTP).
@@ -260,16 +261,26 @@ class AuthRepository {
   }
 
   /// Extrait `(message, retry_after_seconds)` du champ `detail`, qui peut
-  /// être une chaîne ou une carte `{message, retry_after_seconds}`.
+  /// être une chaîne ou une carte `{message, retry_after_seconds}`. Une
+  /// liste (422 FastAPI) est traduite en message lisible.
   (String?, int?) _parseDetail(dynamic data) {
     final map = asMap(data);
     final detail = map['detail'];
     if (detail is Map) {
       final d = asMap(detail);
-      return (asString(d['message']), asInt(d['retry_after_seconds']));
+      final message = asString(d['message']);
+      return (
+        message != null && isCleanUserMessage(message) ? message : null,
+        asInt(d['retry_after_seconds']),
+      );
+    }
+    if (detail is List) {
+      return (friendlyValidationMessage(detail), null);
     }
     if (detail != null) {
-      return (asString(detail), null);
+      final message = asString(detail);
+      // Jamais de détail technique (URL interne, pile d'appels…) à l'écran.
+      return (message != null && isCleanUserMessage(message) ? message : null, null);
     }
     return (null, null);
   }

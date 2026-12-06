@@ -1,16 +1,21 @@
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/format.dart';
 import '../../core/ui.dart';
+import '../../core/widgets/company_logo.dart';
+import '../alerts/alerts_screen.dart';
 import '../predictions/predictions_tab.dart';
+import '../watchlist/watchlist_providers.dart';
 import 'market_models.dart';
 import 'market_providers.dart';
 import 'market_tabs.dart';
 
-/// Onglet « Marché » : actions (palmarès), prévisions IA, liste de suivi,
-/// SGI et actualités.
+/// Onglet « Marché » : actions (palmarès), obligations, prévisions IA,
+/// alertes de prix (+ liste de suivi) et actualités. Les SGI ont désormais
+/// leur propre onglet racine.
 class MarketScreen extends StatelessWidget {
   const MarketScreen({super.key});
 
@@ -29,9 +34,9 @@ class MarketScreen extends StatelessWidget {
             padding: EdgeInsets.zero,
             tabs: <Widget>[
               Tab(text: 'Actions', icon: Icon(Icons.leaderboard_outlined)),
+              Tab(text: 'Obligations', icon: Icon(Icons.account_balance_outlined)),
               Tab(text: 'Prévisions', icon: Icon(Icons.auto_graph_outlined)),
-              Tab(text: 'Suivi', icon: Icon(Icons.star_outline)),
-              Tab(text: 'SGI', icon: Icon(Icons.business_outlined)),
+              Tab(text: 'Alertes', icon: Icon(Icons.notifications_outlined)),
               Tab(text: 'Actualités', icon: Icon(Icons.newspaper_outlined)),
             ],
           ),
@@ -39,9 +44,9 @@ class MarketScreen extends StatelessWidget {
         body: const TabBarView(
           children: <Widget>[
             PalmaresTab(),
+            BondsTab(),
             PredictionsTab(),
-            WatchlistTab(),
-            BrokersTab(),
+            AlertsScreen(),
             NewsTab(),
           ],
         ),
@@ -226,9 +231,9 @@ class _PalmaresTabState extends ConsumerState<PalmaresTab> {
                       onRefresh: () async => ref.invalidate(palmaresProvider),
                       child: ListView.separated(
                         physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                         itemCount: visible.length,
-                        separatorBuilder: (_, _) =>
-                            const Divider(height: 1, indent: 16),
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
                         itemBuilder: (_, index) =>
                             PalmaresTile(stock: visible[index]),
                       ),
@@ -241,31 +246,186 @@ class _PalmaresTabState extends ConsumerState<PalmaresTab> {
   }
 }
 
-class PalmaresTile extends StatelessWidget {
+/// Tuile du palmarès : logo société, symbole + nom, cours, pastille de
+/// variation et étoile (ajout/retrait rapide de la liste de suivi).
+class PalmaresTile extends ConsumerWidget {
   const PalmaresTile({super.key, required this.stock});
 
   final PalmaresStock stock;
 
+  Future<void> _toggleWatchlist(
+    BuildContext context,
+    WidgetRef ref,
+    bool watched,
+  ) async {
+    final notifier = ref.read(watchlistProvider.notifier);
+    if (watched) {
+      await notifier.remove(stock.symbol);
+    } else {
+      final message = await notifier.add(stock.symbol);
+      if (message != null && context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final watched = ref.watch(watchlistProvider).valueOrNull
+            ?.any((e) => e.symbol == stock.symbol) ??
+        false;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => context.push('/marche/symbol/${stock.symbol}'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
+          child: Row(
+            children: <Widget>[
+              CompanyLogo(
+                symbol: stock.symbol,
+                size: 44,
+                shape: BoxShape.rectangle,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      stock.symbol,
+                      style: theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    // Le nom est renvoyé par le backend ; sinon pas de
+                    // sous-titre (aucune table symbole → nom côté client).
+                    if (stock.name != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          stock.name!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: colors.muted),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              // Mini-graphe (~1 mois de clôtures, fourni par le backend) ;
+              // « indispo. » quand le titre n'a pas d'historique récent
+              // (titre suspendu ou source sans données), pour garder
+              // l'alignement des colonnes.
+              const SizedBox(width: 8),
+              stock.history.length >= 2
+                  ? _Sparkline(points: stock.history, variation: stock.variationPct)
+                  : const _SparklineUnavailable(),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  PriceText(stock.coursActuel, style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  VariationChip(stock.variationPct),
+                ],
+              ),
+              IconButton(
+                tooltip: watched
+                    ? 'Retirer de la liste de suivi'
+                    : 'Suivre ce titre',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  watched ? Icons.star : Icons.star_outline,
+                  size: 20,
+                  color: watched ? colors.secondary : colors.muted,
+                ),
+                onPressed: () => _toggleWatchlist(context, ref, watched),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Remplace la courbe quand le backend n'a aucune clôture récente pour le
+/// titre (suspension de cotation ou trou dans la source de données) : libellé
+/// discret à la place du graphe, en gardant le même emplacement.
+class _SparklineUnavailable extends StatelessWidget {
+  const _SparklineUnavailable();
+
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      title: Text(
-        stock.symbol,
-        style: const TextStyle(fontWeight: FontWeight.bold),
+    final colors = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: 60,
+      height: 34,
+      child: Center(
+        child: Text(
+          'indispo.',
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: colors.muted,
+                fontSize: 10,
+              ),
+        ),
       ),
-      // Le nom est renvoyé par le backend ; sinon pas de sous-titre
-      // (aucune table symbole → nom n'existe pas côté client).
-      subtitle: stock.name != null ? Text(stock.name!) : null,
-      trailing: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: <Widget>[
-          PriceText(stock.coursActuel, style: const TextStyle(fontSize: 15)),
-          const SizedBox(height: 4),
-          VariationChip(stock.variationPct),
-        ],
+    );
+  }
+}
+
+/// Mini-courbe de tendance (« sparkline ») dessinée sur les clôtures
+/// récentes, sans axes ni interaction — purement indicative. La couleur suit
+/// la variation du jour (même référence que la pastille [VariationChip]) :
+/// verte si le titre gagne, rouge s'il perd, neutre à variation nulle ou
+/// inconnue — courbe et pastille racontent toujours la même chose.
+class _Sparkline extends StatelessWidget {
+  const _Sparkline({required this.points, this.variation});
+
+  final List<double> points;
+
+  /// Variation du jour en % (identique à la pastille) : pilote la couleur.
+  final double? variation;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final v = variation;
+    final color = v == null || v == 0
+        ? colors.neutral
+        : (v > 0 ? colors.gain : colors.loss);
+    return SizedBox(
+      width: 60,
+      height: 34,
+      child: LineChart(
+        LineChartData(
+          gridData: const FlGridData(show: false),
+          titlesData: const FlTitlesData(show: false),
+          borderData: FlBorderData(show: false),
+          lineTouchData: const LineTouchData(enabled: false),
+          lineBarsData: <LineChartBarData>[
+            LineChartBarData(
+              spots: <FlSpot>[
+                for (var i = 0; i < points.length; i++)
+                  FlSpot(i.toDouble(), points[i]),
+              ],
+              isCurved: true,
+              barWidth: 1.6,
+              color: color,
+              dotData: const FlDotData(show: false),
+              belowBarData: BarAreaData(
+                show: true,
+                color: color.withValues(alpha: 0.15),
+              ),
+            ),
+          ],
+        ),
       ),
-      onTap: () => context.push('/marche/symbol/${stock.symbol}'),
     );
   }
 }

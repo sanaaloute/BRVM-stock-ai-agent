@@ -1,121 +1,52 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/format.dart';
 import '../../core/ui.dart';
+import '../../core/widgets/company_logo.dart';
 import '../market/market_providers.dart';
+import '../watchlist/watchlist_providers.dart';
 import 'alerts_providers.dart';
 
-/// Onglet « Alertes » : gestion des alertes de prix.
+/// Onglet « Alertes » (sous-onglet du Marché) : alertes de prix et liste de
+/// suivi réunies sur une même page (deux sections défilantes).
+/// Sans AppBar propre — l'en-tête est portée par l'écran Marché.
 class AlertsScreen extends ConsumerWidget {
   const AlertsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final alerts = ref.watch(alertsProvider);
+    final watchlist = ref.watch(watchlistProvider);
     return Scaffold(
-      appBar: const KoraAppBar(title: Text('Alertes de prix')),
-      body: alerts.when(
-        loading: () => const LoadingView(),
-        error: (error, _) => ErrorView(
-          message: 'Impossible de charger les alertes.\n$error',
-          onRetry: () => ref.invalidate(alertsProvider),
-        ),
-        data: (items) {
-          if (items.isEmpty) {
-            return RefreshIndicator(
-              onRefresh: () async => ref.invalidate(alertsProvider),
-              child: const EmptyView(
-                message: 'Aucune alerte.\nCréez une alerte pour être notifié quand un titre atteint un cours cible.',
-                icon: Icons.notifications_none,
-              ),
-            );
-          }
-          return RefreshIndicator(
-            onRefresh: () async => ref.invalidate(alertsProvider),
-            child: ListView.separated(
-              physics: const AlwaysScrollableScrollPhysics(),
-              itemCount: items.length,
-              separatorBuilder: (_, _) => const Divider(height: 1, indent: 16),
-              itemBuilder: (_, index) {
-                final alert = items[index];
-                return Dismissible(
-                  key: ValueKey('alert-${alert.id}'),
-                  direction: DismissDirection.endToStart,
-                  background: Container(
-                    color: Theme.of(context).colorScheme.error,
-                    alignment: Alignment.centerRight,
-                    padding: const EdgeInsets.only(right: 24),
-                    child: const Icon(Icons.delete_outline,
-                        color: Colors.white),
-                  ),
-                  confirmDismiss: (_) => _confirmDelete(context, ref, alert.id),
-                  onDismissed: (_) =>
-                      ref.read(alertsProvider.notifier).delete(alert.id),
-                  child: ListTile(
-                    leading: Icon(
-                      alert.isAbove
-                          ? Icons.arrow_upward
-                          : Icons.arrow_downward,
-                      color: alert.isAbove
-                          ? Colors.green.shade700
-                          : Theme.of(context).colorScheme.error,
-                    ),
-                    title: Text(
-                      alert.symbol,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    subtitle: Text(
-                      alert.isAbove ? 'Au-dessus de' : 'En dessous de',
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: <Widget>[
-                            Text(
-                              formatFcfa(alert.targetPrice),
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                            if (alert.notified)
-                              Text(
-                                'Déclenchée',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodySmall
-                                    ?.copyWith(color: Colors.green.shade700),
-                              ),
-                          ],
-                        ),
-                        IconButton(
-                          tooltip: 'Modifier l’alerte',
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          onPressed: () => _editAlert(context, alert),
-                        ),
-                        IconButton(
-                          tooltip: 'Supprimer l’alerte',
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(
-                            Icons.delete_outline,
-                            size: 18,
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                          onPressed: () =>
-                              _deleteAlert(context, ref, alert.id),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          );
+      body: RefreshIndicator(
+        onRefresh: () async {
+          ref.invalidate(alertsProvider);
+          ref.invalidate(watchlistProvider);
         },
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+          children: <Widget>[
+            const _SectionHeader('Alertes de prix'),
+            const SizedBox(height: 10),
+            _buildAlertsSection(context, ref, alerts),
+            const SizedBox(height: 24),
+            _SectionHeader(
+              'Liste de suivi',
+              trailing: IconButton(
+                tooltip: 'Ajouter un titre à la liste de suivi',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.add),
+                onPressed: () => _showWatchlistAddDialog(context, ref),
+              ),
+            ),
+            const SizedBox(height: 10),
+            _buildWatchlistSection(context, ref, watchlist),
+          ],
+        ),
       ),
       floatingActionButton: FloatingActionButton.extended(
         heroTag: 'alerts-fab',
@@ -129,21 +60,138 @@ class AlertsScreen extends ConsumerWidget {
     );
   }
 
+  Widget _buildAlertsSection(
+    BuildContext context,
+    WidgetRef ref,
+    AsyncValue<List<PriceAlert>> alerts,
+  ) {
+    return alerts.when(
+      loading: () => const _SectionPlaceholder(
+        icon: Icons.notifications_none,
+        message: 'Chargement des alertes…',
+        loading: true,
+      ),
+      error: (error, _) => _SectionPlaceholder(
+        icon: Icons.cloud_off_outlined,
+        message: userFacingError('Impossible de charger les alertes.\n$error'),
+        actionLabel: 'Réessayer',
+        onAction: () => ref.invalidate(alertsProvider),
+      ),
+      data: (items) {
+        if (items.isEmpty) {
+          return const _SectionPlaceholder(
+            icon: Icons.notifications_none,
+            message:
+                'Aucune alerte. Créez une alerte pour être notifié quand un titre atteint un cours cible.',
+          );
+        }
+        return Column(
+          children: <Widget>[
+            for (var i = 0; i < items.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(height: 10),
+              Dismissible(
+                key: ValueKey('alert-${items[i].id}'),
+                direction: DismissDirection.endToStart,
+                background: Container(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.error,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  alignment: Alignment.centerRight,
+                  padding: const EdgeInsets.only(right: 24),
+                  child:
+                      const Icon(Icons.delete_outline, color: Colors.white),
+                ),
+                confirmDismiss: (_) =>
+                    _confirmDelete(context, ref, items[i].id),
+                onDismissed: (_) =>
+                    ref.read(alertsProvider.notifier).delete(items[i].id),
+                child: _AlertCard(
+                  alert: items[i],
+                  onEdit: () => _editAlert(context, items[i]),
+                ),
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildWatchlistSection(
+    BuildContext context,
+    WidgetRef ref,
+    AsyncValue<List<WatchlistEntry>> watchlist,
+  ) {
+    return watchlist.when(
+      loading: () => const _SectionPlaceholder(
+        icon: Icons.star_outline,
+        message: 'Chargement de la liste de suivi…',
+        loading: true,
+      ),
+      error: (error, _) => _SectionPlaceholder(
+        icon: Icons.cloud_off_outlined,
+        message:
+            userFacingError('Impossible de charger votre liste de suivi.\n$error'),
+        actionLabel: 'Réessayer',
+        onAction: () => ref.invalidate(watchlistProvider),
+      ),
+      data: (entries) {
+        if (entries.isEmpty) {
+          return _SectionPlaceholder(
+            icon: Icons.star_outline,
+            message:
+                'Votre liste de suivi est vide. Suivez des actions pour les retrouver ici.',
+            actionLabel: 'Ajouter un titre',
+            onAction: () => _showWatchlistAddDialog(context, ref),
+          );
+        }
+        return Column(
+          children: <Widget>[
+            for (var i = 0; i < entries.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(height: 10),
+              Dismissible(
+                key: ValueKey('watchlist-${entries[i].symbol}'),
+                direction: DismissDirection.endToStart,
+                background: Container(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.error,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  alignment: Alignment.centerRight,
+                  padding: const EdgeInsets.only(right: 24),
+                  child:
+                      const Icon(Icons.delete_outline, color: Colors.white),
+                ),
+                confirmDismiss: (_) =>
+                    _confirmRemove(context, entries[i].symbol),
+                onDismissed: (_) => ref
+                    .read(watchlistProvider.notifier)
+                    .remove(entries[i].symbol),
+                child: _WatchlistCard(
+                  entry: entries[i],
+                  onRemove: () => _confirmRemove(context, entries[i].symbol)
+                      .then((confirmed) {
+                    if (confirmed) {
+                      ref
+                          .read(watchlistProvider.notifier)
+                          .remove(entries[i].symbol);
+                    }
+                  }),
+                ),
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
   void _editAlert(BuildContext context, PriceAlert alert) {
     showDialog<void>(
       context: context,
       builder: (context) => _AlertFormDialog(alert: alert),
     );
-  }
-
-  Future<void> _deleteAlert(
-    BuildContext context,
-    WidgetRef ref,
-    String alertId,
-  ) async {
-    if (await _confirmDelete(context, ref, alertId)) {
-      await ref.read(alertsProvider.notifier).delete(alertId);
-    }
   }
 
   Future<bool> _confirmDelete(
@@ -168,6 +216,343 @@ class AlertsScreen extends ConsumerWidget {
       ),
     );
     return confirmed ?? false;
+  }
+
+  Future<bool> _confirmRemove(BuildContext context, String symbol) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Retirer $symbol ?'),
+        content: const Text('Ce titre sera retiré de votre liste de suivi.'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Retirer'),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
+  Future<void> _showWatchlistAddDialog(BuildContext context, WidgetRef ref) async {
+    final symbols = ref
+            .read(allSymbolsProvider)
+            .valueOrNull ??
+        const <String>[];
+    final controller = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    String? error;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setState) {
+            return AlertDialog(
+              title: const Text('Ajouter un titre'),
+              content: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (symbols.isNotEmpty)
+                      Autocomplete<String>(
+                        optionsBuilder: (textEditingValue) {
+                          final query = textEditingValue.text.toUpperCase();
+                          if (query.isEmpty) return symbols;
+                          return symbols
+                              .where((s) => s.contains(query))
+                              .toList();
+                        },
+                        onSelected: (value) => controller.text = value,
+                        fieldViewBuilder: (context, fieldController, focusNode, _) {
+                          // On réutilise le contrôleur externe pour la validation.
+                          fieldController.text = controller.text;
+                          fieldController.addListener(() {
+                            controller.text = fieldController.text;
+                          });
+                          return TextFormField(
+                            controller: fieldController,
+                            focusNode: focusNode,
+                            textCapitalization: TextCapitalization.characters,
+                            decoration: const InputDecoration(
+                              labelText: 'Symbole (ex. SONATEL)',
+                              border: OutlineInputBorder(),
+                            ),
+                            validator: (value) {
+                              final v = value?.trim() ?? '';
+                              if (v.isEmpty) return 'Saisissez un symbole.';
+                              if (!RegExp(r'^[A-Za-z0-9&.\- ]{1,15}$')
+                                  .hasMatch(v)) {
+                                return 'Symbole invalide.';
+                              }
+                              return null;
+                            },
+                          );
+                        },
+                      )
+                    else
+                      TextFormField(
+                        controller: controller,
+                        textCapitalization: TextCapitalization.characters,
+                        decoration: const InputDecoration(
+                          labelText: 'Symbole (ex. SONATEL)',
+                          border: OutlineInputBorder(),
+                        ),
+                        validator: (value) =>
+                            (value == null || value.trim().isEmpty)
+                                ? 'Saisissez un symbole.'
+                                : null,
+                      ),
+                    if (error != null) FormError(message: error!),
+                  ],
+                ),
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Annuler'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    if (!(formKey.currentState?.validate() ?? false)) return;
+                    final symbol = controller.text.trim().toUpperCase();
+                    final message = await ref
+                        .read(watchlistProvider.notifier)
+                        .add(symbol);
+                    if (!dialogContext.mounted) return;
+                    if (message == null) {
+                      Navigator.of(dialogContext).pop();
+                    } else {
+                      setState(() => error = message);
+                    }
+                  },
+                  child: const Text('Ajouter'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    controller.dispose();
+  }
+}
+
+/// En-tête de section de la page fusionnée (titre fort + action optionnelle).
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader(this.title, {this.trailing});
+
+  final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Text(
+            title,
+            style: theme.textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
+        ?trailing,
+      ],
+    );
+  }
+}
+
+/// Placeholder compact (chargement / erreur / vide) d'une section de la page
+/// fusionnée : les deux sections restent visibles quoi qu'il arrive, sans
+/// vue plein écran.
+class _SectionPlaceholder extends StatelessWidget {
+  const _SectionPlaceholder({
+    required this.icon,
+    required this.message,
+    this.loading = false,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  final IconData icon;
+  final String message;
+
+  /// Affiche une barre de progression discrète au lieu d'un bouton.
+  final bool loading;
+
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.4),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(icon, size: 28, color: colors.muted),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(color: colors.muted),
+          ),
+          if (loading) ...<Widget>[
+            const SizedBox(height: 12),
+            const SizedBox(
+              height: 18,
+              width: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ] else if (actionLabel != null && onAction != null) ...<Widget>[
+            const SizedBox(height: 10),
+            FilledButton.tonal(
+              onPressed: onAction,
+              child: Text(actionLabel!),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Carte d'alerte : logo société, symbole, direction (flèche colorée),
+/// cours cible en gras et bouton d'édition circulaire (ref. new-design-ref).
+class _AlertCard extends StatelessWidget {
+  const _AlertCard({required this.alert, required this.onEdit});
+
+  final PriceAlert alert;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final directionColor = alert.isAbove ? colors.gain : colors.loss;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+        child: Row(
+          children: <Widget>[
+            CompanyLogo(symbol: alert.symbol, size: 42),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    alert.symbol,
+                    style: theme.textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        alert.isAbove
+                            ? Icons.arrow_upward
+                            : Icons.arrow_downward,
+                        size: 13,
+                        color: directionColor,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          alert.isAbove ? 'Au-dessus de' : 'En dessous de',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: colors.muted),
+                        ),
+                      ),
+                      if (alert.notified) ...<Widget>[
+                        const SizedBox(width: 8),
+                        Icon(Icons.check_circle,
+                            size: 13, color: colors.gain),
+                        const SizedBox(width: 3),
+                        Text(
+                          'Déclenchée',
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: colors.gain),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            PriceText(alert.targetPrice, style: theme.textTheme.titleSmall),
+            IconButton(
+              tooltip: 'Modifier l’alerte',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              onPressed: onEdit,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Carte de la liste de suivi : logo société, symbole, dernier cours et
+/// étoile dorée (un tap retire le titre, après confirmation).
+class _WatchlistCard extends StatelessWidget {
+  const _WatchlistCard({required this.entry, required this.onRemove});
+
+  final WatchlistEntry entry;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => context.push('/marche/symbol/${entry.symbol}'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+          child: Row(
+            children: <Widget>[
+              CompanyLogo(symbol: entry.symbol, size: 42),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  entry.symbol,
+                  style: theme.textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              PriceText(entry.price, style: theme.textTheme.titleSmall),
+              IconButton(
+                tooltip: 'Retirer de la liste de suivi',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.star, color: colors.secondary),
+                onPressed: onRemove,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -254,7 +639,7 @@ class _AlertFormDialogState extends ConsumerState<_AlertFormDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final symbols = ref.watch(palmaresSymbolsProvider).valueOrNull ??
+    final symbols = ref.watch(allSymbolsProvider).valueOrNull ??
         const <String>[];
     // Cours actuel du titre sélectionné (indicatif pour le cours cible).
     final quote = _symbol != null

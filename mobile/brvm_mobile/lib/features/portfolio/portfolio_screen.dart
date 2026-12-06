@@ -5,13 +5,21 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/format.dart';
 import '../../core/ui.dart';
+import '../../core/widgets/company_logo.dart';
 import '../market/market_models.dart';
 import '../market/market_providers.dart';
 import 'portfolio_allocation_chart.dart';
 import 'portfolio_chart.dart';
-import 'portfolio_import_dialog.dart';
 import 'portfolio_models.dart';
 import 'portfolio_providers.dart';
+
+/// Ouvre l'assistant d'import pleine page et affiche le résultat au retour.
+Future<void> _startImport(BuildContext context) async {
+  final message = await context.push<String>('/portefeuille/importer');
+  if (message != null && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+}
 
 /// Onglet « Portefeuille » : valorisation agrégée des positions, chaque
 /// position regroupant ses lignes d'achat (lots).
@@ -19,6 +27,9 @@ enum _PositionFilter { all, gain, loss }
 
 /// Onglets de la carte du bas : positions ou dividendes.
 enum _PortfolioTab { positions, dividends }
+
+/// Instrument détenu : action ou obligation (marché obligataire BRVM).
+enum _InstrumentType { stock, bond }
 
 List<BrokerEntry> _sortedBrokers(Iterable<dynamic> brokers) {
   final sorted = brokers
@@ -30,6 +41,40 @@ List<BrokerEntry> _sortedBrokers(Iterable<dynamic> brokers) {
         normalizeForSearch(a.sigle).compareTo(normalizeForSearch(b.sigle)),
   );
   return sorted;
+}
+
+/// Sigle du SGI d'une position. Les noms stockés ne sont pas toujours
+/// identiques au registre (« BOA Securities » vs « BOA CAPITAL SECURITIES »,
+/// SGI hors registre saisi librement) : correspondance exacte normalisée,
+/// puis sous-ensemble de mots, puis initiales dérivées du nom stocké.
+String? resolveBrokerSigle(String sgiName, List<BrokerEntry> brokers) {
+  final wanted = normalizeForSearch(sgiName).trim();
+  if (wanted.isEmpty || wanted == normalizeForSearch('Non affecté')) {
+    return null;
+  }
+  Set<String> tokensOf(String value) => normalizeForSearch(value)
+      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((token) => token.isNotEmpty)
+      .toSet();
+  final wantedTokens = tokensOf(sgiName);
+  BrokerEntry? tokenMatch;
+  for (final broker in brokers) {
+    final full = normalizeForSearch(broker.fullName).trim();
+    if (full == wanted ||
+        normalizeForSearch(broker.name ?? '').trim() == wanted) {
+      return broker.sigle;
+    }
+    final brokerTokens = tokensOf(broker.fullName);
+    if (wantedTokens.isNotEmpty &&
+        (wantedTokens.containsAll(brokerTokens) ||
+            brokerTokens.containsAll(wantedTokens))) {
+      tokenMatch ??= broker;
+    }
+  }
+  if (tokenMatch != null) return tokenMatch.sigle;
+  return BrokerEntry.deriveSigle(sgiName);
 }
 
 class _SgiOption extends StatelessWidget {
@@ -92,7 +137,7 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
           const _SgiFilterDropdown(),
           IconButton(
             tooltip: 'Importer un document SGI',
-            onPressed: () => SgiImportDialog.show(context),
+            onPressed: () => _startImport(context),
             icon: const Icon(Icons.upload_file),
           ),
           IconButton(
@@ -149,82 +194,84 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
     );
   }
 
-  /// Carte unique du bas : recherche, filtres et listes Positions /
-  /// Dividendes, dans le même esprit que les trois cartes du dessus.
+  /// Section du bas : recherche, filtres et listes Positions / Dividendes —
+  /// à nu (sans carte englobante) pour éviter l'imbrication carte-dans-carte.
   Widget _buildHoldingsCard(
     PortfolioData data,
     List<Position> visible,
     List<DividendEntry> visibleDividends,
   ) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            SegmentedButton<_PortfolioTab>(
-              segments: const <ButtonSegment<_PortfolioTab>>[
-                ButtonSegment<_PortfolioTab>(
-                  value: _PortfolioTab.positions,
-                  label: Text('Positions'),
-                  icon: Icon(Icons.pie_chart_outline),
-                ),
-                ButtonSegment<_PortfolioTab>(
-                  value: _PortfolioTab.dividends,
-                  label: Text('Dividendes'),
-                  icon: Icon(Icons.payments_outlined),
-                ),
-              ],
-              selected: <_PortfolioTab>{_tab},
-              onSelectionChanged: (selection) {
-                setState(() => _tab = selection.first);
-              },
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          'Titres détenus',
+          style: theme.textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 12),
+        SegmentedButton<_PortfolioTab>(
+          segments: const <ButtonSegment<_PortfolioTab>>[
+            ButtonSegment<_PortfolioTab>(
+              value: _PortfolioTab.positions,
+              label: Text('Positions'),
+              icon: Icon(Icons.pie_chart_outline),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _searchController,
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                hintText: 'Rechercher un titre ou une SGI',
-                border: OutlineInputBorder(),
+            ButtonSegment<_PortfolioTab>(
+              value: _PortfolioTab.dividends,
+              label: Text('Dividendes'),
+              icon: Icon(Icons.payments_outlined),
+            ),
+          ],
+          selected: <_PortfolioTab>{_tab},
+          onSelectionChanged: (selection) {
+            setState(() => _tab = selection.first);
+          },
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _searchController,
+          decoration: const InputDecoration(
+            prefixIcon: Icon(Icons.search),
+            hintText: 'Rechercher un titre ou une SGI',
+            border: OutlineInputBorder(),
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        // Les filtres gains/pertes ne s'appliquent pas aux dividendes.
+        if (_tab == _PortfolioTab.positions) ...<Widget>[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: <Widget>[
+              ChoiceChip(
+                label: const Text('Tous'),
+                selected: _filter == _PositionFilter.all,
+                onSelected: (_) =>
+                    setState(() => _filter = _PositionFilter.all),
               ),
-              onChanged: (_) => setState(() {}),
-            ),
-            // Les filtres gains/pertes ne s'appliquent pas aux dividendes.
-            if (_tab == _PortfolioTab.positions) ...<Widget>[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: <Widget>[
-                  ChoiceChip(
-                    label: const Text('Tous'),
-                    selected: _filter == _PositionFilter.all,
-                    onSelected: (_) =>
-                        setState(() => _filter = _PositionFilter.all),
-                  ),
-                  ChoiceChip(
-                    label: const Text('Gains'),
-                    selected: _filter == _PositionFilter.gain,
-                    onSelected: (_) =>
-                        setState(() => _filter = _PositionFilter.gain),
-                  ),
-                  ChoiceChip(
-                    label: const Text('Pertes'),
-                    selected: _filter == _PositionFilter.loss,
-                    onSelected: (_) =>
-                        setState(() => _filter = _PositionFilter.loss),
-                  ),
-                ],
+              ChoiceChip(
+                label: const Text('Gains'),
+                selected: _filter == _PositionFilter.gain,
+                onSelected: (_) =>
+                    setState(() => _filter = _PositionFilter.gain),
+              ),
+              ChoiceChip(
+                label: const Text('Pertes'),
+                selected: _filter == _PositionFilter.loss,
+                onSelected: (_) =>
+                    setState(() => _filter = _PositionFilter.loss),
               ),
             ],
-            const SizedBox(height: 12),
-            if (_tab == _PortfolioTab.positions)
-              ..._buildPositions(data, visible)
-            else
-              ..._buildDividends(data, visibleDividends),
-          ],
-        ),
-      ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        if (_tab == _PortfolioTab.positions)
+          ..._buildPositions(data, visible)
+        else
+          ..._buildDividends(data, visibleDividends),
+      ],
     );
   }
 
@@ -242,8 +289,20 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
         ),
       ];
     }
+    final stocks = visible.where((p) => p.assetType != 'bond').toList();
+    final bonds = visible.where((p) => p.assetType == 'bond').toList();
+    if (bonds.isEmpty) {
+      return <Widget>[
+        ...visible.map((position) => _PositionCard(position: position)),
+      ];
+    }
     return <Widget>[
-      ...visible.map((position) => _PositionCard(position: position)),
+      if (stocks.isNotEmpty) ...<Widget>[
+        const _AssetTypeHeader('Actions'),
+        ...stocks.map((position) => _PositionCard(position: position)),
+      ],
+      const _AssetTypeHeader('Obligations'),
+      ...bonds.map((position) => _PositionCard(position: position)),
     ];
   }
 
@@ -266,6 +325,51 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
         (dividend) => _DividendCard(dividend: dividend),
       ),
     ];
+  }
+}
+
+/// Petit badge « Coupon » sur les paiements d'obligations.
+class _CouponBadge extends StatelessWidget {
+  const _CouponBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Text(
+        'Coupon',
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: colors.muted,
+        ),
+      ),
+    );
+  }
+}
+
+/// En-tête de section du portefeuille (« Actions » / « Obligations »).
+class _AssetTypeHeader extends StatelessWidget {
+  const _AssetTypeHeader(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Text(
+        label,
+        style: theme.textTheme.labelLarge?.copyWith(
+          color: theme.colorScheme.muted,
+        ),
+      ),
+    );
   }
 }
 
@@ -599,36 +703,66 @@ class _PositionCardState extends ConsumerState<_PositionCard> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final lots = position.lots;
+    final isBond = position.assetType == 'bond';
+    // Sigle du SGI (ex. « BCS » pour BOA Capital Securities) : affiché en
+    // bout de ligne d'achat, la ligne de sous-titre portant désormais le nom
+    // de la société.
+    final brokers = ref.watch(brokersProvider).valueOrNull ??
+        const <BrokerEntry>[];
+    final sgiSigle = resolveBrokerSigle(position.sgi, brokers);
+    final subtitle = (position.companyName ?? '').trim();
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: <Widget>[
           InkWell(
             onTap: () => setState(() => _expanded = !_expanded),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
               child: Row(
                 children: <Widget>[
-                  IconButton(
-                    tooltip: 'Voir le titre',
-                    icon: const Icon(Icons.candlestick_chart_outlined),
-                    onPressed: () =>
-                        context.push('/marche/symbol/${position.symbol}'),
+                  // Logo société (action) ou icône banque teintée
+                  // (obligation) ; un tap ouvre la fiche du titre.
+                  GestureDetector(
+                    onTap: () => context.push(isBond
+                        ? '/marche/obligation/${position.symbol}'
+                        : '/marche/symbol/${position.symbol}'),
+                    child: isBond
+                        ? Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: colors.tertiary.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              Icons.account_balance_outlined,
+                              size: 20,
+                              color: colors.tertiary,
+                            ),
+                          )
+                        : CompanyLogo(symbol: position.symbol, size: 42),
                   ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         Text(
                           position.symbol,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                          style: theme.textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          position.sgi,
+                          subtitle.isNotEmpty ? subtitle : position.sgi,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.muted,
+                            color: colors.muted,
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -638,33 +772,36 @@ class _PositionCardState extends ConsumerState<_PositionCard> {
                               '${formatAmount(position.quantity)} titres',
                             if (position.avgBuyPrice != null)
                               'achat moy. ${formatFcfa(position.avgBuyPrice)}',
+                            ?sgiSigle,
                           ].join(' · '),
                           style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.muted,
+                            color: colors.muted,
                           ),
                         ),
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: <Widget>[
-                      PriceText(position.currentPrice),
+                      PriceText(position.currentPrice,
+                          style: theme.textTheme.titleSmall),
+                      const SizedBox(height: 4),
+                      VariationChip(position.gainLossPct),
                       const SizedBox(height: 4),
                       Text(
                         formatSignedFcfa(position.gainLossFcfa),
-                        style: theme.textTheme.labelMedium?.copyWith(
+                        style: theme.textTheme.labelSmall?.copyWith(
                           color: (position.gainLossFcfa ?? 0) < 0
-                              ? theme.colorScheme.loss
-                              : theme.colorScheme.gain,
+                              ? colors.loss
+                              : colors.gain,
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      VariationChip(position.gainLossPct),
                     ],
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 2),
                   _ExpandChevron(expanded: _expanded, lotsCount: lots.length),
                 ],
               ),
@@ -1115,13 +1252,42 @@ class _DividendCard extends ConsumerWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: <Widget>[
+            // Logo société (action) ou icône banque teintée (obligation).
+            dividend.assetType == 'bond'
+                ? Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: colors.tertiary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.account_balance_outlined,
+                      size: 18,
+                      color: colors.tertiary,
+                    ),
+                  )
+                : CompanyLogo(symbol: dividend.symbol, size: 38),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(
-                    dividend.symbol,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          dividend.symbol,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (dividend.assetType == 'bond') ...<Widget>[
+                        const SizedBox(width: 6),
+                        const _CouponBadge(),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -1421,6 +1587,7 @@ class _PositionFormScreenState extends ConsumerState<PositionFormScreen> {
   bool _saving = false;
   String? _error;
   _PortfolioEntryType _entryType = _PortfolioEntryType.purchase;
+  _InstrumentType _instrument = _InstrumentType.stock;
   String _sgi = 'Non affecté';
 
   @override
@@ -1488,8 +1655,17 @@ class _PositionFormScreenState extends ConsumerState<PositionFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final knownSymbols =
-        ref.watch(palmaresSymbolsProvider).valueOrNull ?? const <String>[];
+    final stockSymbols = (ref.watch(palmaresProvider).valueOrNull ??
+            const <PalmaresStock>[])
+        .map((s) => s.symbol)
+        .toList();
+    final bondSymbols =
+        (ref.watch(bondsProvider).valueOrNull ?? const <BondEntry>[])
+            .map((b) => b.symbol)
+            .toList();
+    final knownSymbols = _instrument == _InstrumentType.bond
+        ? bondSymbols
+        : stockSymbols;
     return Scaffold(
       appBar: const KoraAppBar(title: Text('Ajouter au portefeuille')),
       body: SafeArea(
@@ -1524,6 +1700,33 @@ class _PositionFormScreenState extends ConsumerState<PositionFormScreen> {
                   },
                 ),
                 const SizedBox(height: 16),
+                Text(
+                  'Instrument',
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 8),
+                SegmentedButton<_InstrumentType>(
+                  segments: const <ButtonSegment<_InstrumentType>>[
+                    ButtonSegment<_InstrumentType>(
+                      value: _InstrumentType.stock,
+                      label: Text('Action'),
+                      icon: Icon(Icons.show_chart),
+                    ),
+                    ButtonSegment<_InstrumentType>(
+                      value: _InstrumentType.bond,
+                      label: Text('Obligation'),
+                      icon: Icon(Icons.account_balance_outlined),
+                    ),
+                  ],
+                  selected: <_InstrumentType>{_instrument},
+                  onSelectionChanged: (selection) {
+                    setState(() {
+                      _instrument = selection.first;
+                      _symbolController.clear();
+                    });
+                  },
+                ),
+                const SizedBox(height: 16),
                 if (knownSymbols.isNotEmpty)
                   Autocomplete<String>(
                     optionsBuilder: (value) {
@@ -1543,10 +1746,12 @@ class _PositionFormScreenState extends ConsumerState<PositionFormScreen> {
                         controller: fieldController,
                         focusNode: focusNode,
                         textCapitalization: TextCapitalization.characters,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Symbole',
-                          hintText: 'Ex. SONATEL',
-                          border: OutlineInputBorder(),
+                          hintText: _instrument == _InstrumentType.bond
+                              ? 'Ex. FSNLC.O1'
+                              : 'Ex. SONATEL',
+                          border: const OutlineInputBorder(),
                         ),
                         validator: (value) {
                           final v = value?.trim() ?? '';
@@ -1664,9 +1869,11 @@ class _PositionFormScreenState extends ConsumerState<PositionFormScreen> {
                     inputFormatters: <TextInputFormatter>[
                       FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
                     ],
-                    decoration: const InputDecoration(
-                      labelText: 'Montant du dividende (FCFA)',
-                      border: OutlineInputBorder(),
+                    decoration: InputDecoration(
+                      labelText: _instrument == _InstrumentType.bond
+                          ? 'Montant du coupon (FCFA)'
+                          : 'Montant du dividende (FCFA)',
+                      border: const OutlineInputBorder(),
                     ),
                     validator: (value) {
                       final parsed = double.tryParse(

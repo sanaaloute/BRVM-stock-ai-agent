@@ -4,266 +4,20 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/format.dart';
 import '../../core/ui.dart';
-import '../watchlist/watchlist_providers.dart';
 import 'market_models.dart';
 import 'market_providers.dart';
 
-/// Liste de suivi (watchlist) : onglet du marché.
-class WatchlistTab extends ConsumerWidget {
-  const WatchlistTab({super.key});
+/// Obligations (marché obligataire BRVM) : onglet du marché.
+class BondsTab extends ConsumerStatefulWidget {
+  const BondsTab({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final watchlist = ref.watch(watchlistProvider);
-    return Scaffold(
-      body: watchlist.when(
-        loading: () => const LoadingView(),
-        error: (error, _) => ErrorView(
-          message: 'Impossible de charger votre liste de suivi.\n$error',
-          onRetry: () => ref.invalidate(watchlistProvider),
-        ),
-        data: (entries) {
-          if (entries.isEmpty) {
-            return RefreshIndicator(
-              onRefresh: () async => ref.invalidate(watchlistProvider),
-              child: _WatchlistEmptyView(
-                onAdd: () => _showAddDialog(context, ref),
-              ),
-            );
-          }
-          return RefreshIndicator(
-            onRefresh: () async => ref.invalidate(watchlistProvider),
-            child: ListView.separated(
-              physics: const AlwaysScrollableScrollPhysics(),
-              itemCount: entries.length,
-              separatorBuilder: (_, _) => const Divider(height: 1, indent: 16),
-              itemBuilder: (_, index) {
-                final entry = entries[index];
-                return Dismissible(
-                  key: ValueKey('watchlist-${entry.symbol}'),
-                  direction: DismissDirection.endToStart,
-                  background: Container(
-                    color: Theme.of(context).colorScheme.error,
-                    alignment: Alignment.centerRight,
-                    padding: const EdgeInsets.only(right: 24),
-                    child: const Icon(Icons.delete_outline, color: Colors.white),
-                  ),
-                  confirmDismiss: (_) async => _confirmRemove(context, entry.symbol),
-                  onDismissed: (_) => ref
-                      .read(watchlistProvider.notifier)
-                      .remove(entry.symbol),
-                  child: ListTile(
-                    leading: const Icon(Icons.star),
-                    title: Text(
-                      entry.symbol,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    trailing: PriceText(entry.price),
-                    onTap: () => context.push('/marche/symbol/${entry.symbol}'),
-                  ),
-                );
-              },
-            ),
-          );
-        },
-      ),
-      floatingActionButton: FloatingActionButton.small(
-        heroTag: 'watchlist-fab',
-        onPressed: () => _showAddDialog(context, ref),
-        child: const Icon(Icons.add),
-      ),
-    );
-  }
-
-  Future<bool> _confirmRemove(BuildContext context, String symbol) async {
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Retirer $symbol ?'),
-        content: const Text('Ce titre sera retiré de votre liste de suivi.'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Annuler'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Retirer'),
-          ),
-        ],
-      ),
-    );
-    return result ?? false;
-  }
-
-  Future<void> _showAddDialog(BuildContext context, WidgetRef ref) async {
-    final symbols = ref
-            .read(palmaresSymbolsProvider)
-            .valueOrNull ??
-        const <String>[];
-    final controller = TextEditingController();
-    final formKey = GlobalKey<FormState>();
-    String? error;
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setState) {
-            return AlertDialog(
-              title: const Text('Ajouter un titre'),
-              content: Form(
-                key: formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    if (symbols.isNotEmpty)
-                      Autocomplete<String>(
-                        optionsBuilder: (textEditingValue) {
-                          final query = textEditingValue.text.toUpperCase();
-                          if (query.isEmpty) return symbols;
-                          return symbols
-                              .where((s) => s.contains(query))
-                              .toList();
-                        },
-                        onSelected: (value) => controller.text = value,
-                        fieldViewBuilder: (context, fieldController, focusNode, _) {
-                          // On réutilise le contrôleur externe pour la validation.
-                          fieldController.text = controller.text;
-                          fieldController.addListener(() {
-                            controller.text = fieldController.text;
-                          });
-                          return TextFormField(
-                            controller: fieldController,
-                            focusNode: focusNode,
-                            textCapitalization: TextCapitalization.characters,
-                            decoration: const InputDecoration(
-                              labelText: 'Symbole (ex. SONATEL)',
-                              border: OutlineInputBorder(),
-                            ),
-                            validator: (value) {
-                              final v = value?.trim() ?? '';
-                              if (v.isEmpty) return 'Saisissez un symbole.';
-                              if (!RegExp(r'^[A-Za-z0-9&.\- ]{1,15}$')
-                                  .hasMatch(v)) {
-                                return 'Symbole invalide.';
-                              }
-                              return null;
-                            },
-                          );
-                        },
-                      )
-                    else
-                      TextFormField(
-                        controller: controller,
-                        textCapitalization: TextCapitalization.characters,
-                        decoration: const InputDecoration(
-                          labelText: 'Symbole (ex. SONATEL)',
-                          border: OutlineInputBorder(),
-                        ),
-                        validator: (value) =>
-                            (value == null || value.trim().isEmpty)
-                                ? 'Saisissez un symbole.'
-                                : null,
-                      ),
-                    if (error != null) FormError(message: error!),
-                  ],
-                ),
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('Annuler'),
-                ),
-                FilledButton(
-                  onPressed: () async {
-                    if (!(formKey.currentState?.validate() ?? false)) return;
-                    final symbol = controller.text.trim().toUpperCase();
-                    final message = await ref
-                        .read(watchlistProvider.notifier)
-                        .add(symbol);
-                    if (!dialogContext.mounted) return;
-                    if (message == null) {
-                      Navigator.of(dialogContext).pop();
-                    } else {
-                      setState(() => error = message);
-                    }
-                  },
-                  child: const Text('Ajouter'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-    controller.dispose();
-  }
+  ConsumerState<BondsTab> createState() => _BondsTabState();
 }
 
-/// État vide de la liste de suivi : explication + bouton d'ajout.
-class _WatchlistEmptyView extends StatelessWidget {
-  const _WatchlistEmptyView({required this.onAdd});
-
-  final VoidCallback onAdd;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return LayoutBuilder(
-      builder: (context, constraints) => SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: constraints.maxHeight),
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(Icons.star_outline, size: 48, color: colors.muted),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Votre liste de suivi est vide.',
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Suivez des actions pour les retrouver ici.',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(color: colors.muted),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.tonalIcon(
-                    onPressed: onAdd,
-                    icon: const Icon(Icons.star_outline),
-                    label: const Text('Ajouter un titre'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Courtiers agréés : onglet du marché — recherche par nom + filtre pays.
-class BrokersTab extends ConsumerStatefulWidget {
-  const BrokersTab({super.key});
-
-  @override
-  ConsumerState<BrokersTab> createState() => _BrokersTabState();
-}
-
-class _BrokersTabState extends ConsumerState<BrokersTab> {
+class _BondsTabState extends ConsumerState<BondsTab> {
   final _searchController = TextEditingController();
   String _query = '';
-  String? _country;
 
   @override
   void dispose() {
@@ -271,37 +25,25 @@ class _BrokersTabState extends ConsumerState<BrokersTab> {
     super.dispose();
   }
 
-  List<BrokerEntry> _apply(List<BrokerEntry> brokers) {
-    final query = normalizeForSearch(_query.trim());
-    return brokers.where((broker) {
-      if (_country != null && broker.country != _country) return false;
-      if (query.isEmpty) return true;
-      return broker.name != null &&
-          normalizeForSearch(broker.name!).contains(query);
-    }).toList();
-  }
-
   @override
   Widget build(BuildContext context) {
-    final brokers = ref.watch(brokersProvider);
-    return brokers.when(
+    final bonds = ref.watch(bondsProvider);
+    return bonds.when(
       loading: () => const LoadingView(),
       error: (error, _) => ErrorView(
-        message: 'Impossible de charger les SGI.\n$error',
-        onRetry: () => ref.invalidate(brokersProvider),
+        message: 'Impossible de charger les obligations.\n$error',
+        onRetry: () => ref.invalidate(bondsProvider),
       ),
       data: (all) {
-        final countries = all
-            .map((b) => b.country)
-            .whereType<String>()
-            .toSet()
-            .toList()
-          ..sort();
-        // Pays sélectionné disparu de la liste (rechargement) : réinitialise.
-        if (_country != null && !countries.contains(_country)) {
-          _country = null;
-        }
-        final visible = _apply(all);
+        final query = normalizeForSearch(_query.trim());
+        final visible = all.where((bond) {
+          if (query.isEmpty) return true;
+          return normalizeForSearch(bond.symbol).contains(query) ||
+              (bond.name != null &&
+                  normalizeForSearch(bond.name!).contains(query)) ||
+              (bond.issuer != null &&
+                  normalizeForSearch(bond.issuer!).contains(query));
+        }).toList();
         return Column(
           children: <Widget>[
             Padding(
@@ -311,7 +53,7 @@ class _BrokersTabState extends ConsumerState<BrokersTab> {
                 onChanged: (value) => setState(() => _query = value),
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                  hintText: 'Rechercher une SGI…',
+                  hintText: 'Rechercher une obligation…',
                   prefixIcon: const Icon(Icons.search),
                   isDense: true,
                   suffixIcon: _query.isEmpty
@@ -327,93 +69,26 @@ class _BrokersTabState extends ConsumerState<BrokersTab> {
                 ),
               ),
             ),
-            if (countries.isNotEmpty)
-              SizedBox(
-                height: 48,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  children: <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: FilterChip(
-                        label: const Text('Tous'),
-                        showCheckmark: false,
-                        selected: _country == null,
-                        onSelected: (_) => setState(() => _country = null),
-                      ),
-                    ),
-                    for (final country in countries)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: FilterChip(
-                          label: Text(country),
-                          showCheckmark: false,
-                          selected: _country == country,
-                          onSelected: (_) =>
-                              setState(() => _country = country),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
             Expanded(
               child: visible.isEmpty
                   ? EmptyView(
                       message: all.isEmpty
-                          ? 'Aucune donnée SGI disponible. Réessayez.'
-                          : 'Aucune SGI ne correspond à votre recherche.',
-                      icon: Icons.business_outlined,
+                          ? 'Aucune obligation disponible pour le moment.'
+                          : 'Aucune obligation ne correspond à votre recherche.',
+                      icon: Icons.account_balance_outlined,
                       onRetry: all.isEmpty
-                          ? () => ref.invalidate(brokersProvider)
+                          ? () => ref.invalidate(bondsProvider)
                           : null,
                     )
                   : RefreshIndicator(
-                      onRefresh: () async => ref.invalidate(brokersProvider),
+                      onRefresh: () async => ref.invalidate(bondsProvider),
                       child: ListView.separated(
                         physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                         itemCount: visible.length,
-                        separatorBuilder: (_, _) =>
-                            const Divider(height: 1, indent: 16),
-                        itemBuilder: (_, index) {
-                          final broker = visible[index];
-                          final theme = Theme.of(context);
-                          final name = broker.name ?? 'Courtier';
-                          final location = <String>[
-                            if (broker.country != null) broker.country!,
-                            if (broker.phone != null) broker.phone!,
-                          ].join(' · ');
-                          return ListTile(
-                            leading: const Icon(Icons.business_outlined),
-                            title: Text(name),
-                            subtitle: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                if (location.isNotEmpty) Text(location),
-                                if (broker.note != null)
-                                  Text(
-                                    broker.note!,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                        color: theme.colorScheme.muted),
-                                  ),
-                              ],
-                            ),
-                            isThreeLine:
-                                broker.note != null && location.isNotEmpty,
-                            trailing: broker.id != null
-                                ? Icon(Icons.chevron_right,
-                                    color: theme.colorScheme.muted)
-                                : null,
-                            // La fiche détail (in-app) porte les actions
-                            // appel / site web.
-                            onTap: broker.id != null
-                                ? () =>
-                                    context.push('/marche/courtier/${broker.id}')
-                                : null,
-                          );
-                        },
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (_, index) =>
+                            _BondTile(bond: visible[index]),
                       ),
                     ),
             ),
@@ -424,9 +99,94 @@ class _BrokersTabState extends ConsumerState<BrokersTab> {
   }
 }
 
+class _BondTile extends StatelessWidget {
+  const _BondTile({required this.bond});
+
+  final BondEntry bond;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final details = <String>[
+      if (bond.category != null) bond.category!,
+      if (bond.couponRate != null)
+        'Coupon ${formatAmount(bond.couponRate!)} %',
+      if (bond.maturity != null) 'Échéance ${bond.maturity}',
+    ].join(' · ');
+    return Card(
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => context.push('/marche/obligation/${bond.symbol}'),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: <Widget>[
+              // Tuile icône teintée tertiaire : pas de logo société pour une
+              // obligation (émetteur public/privé, pas de ticker action).
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: colors.tertiary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Icons.account_balance_outlined,
+                    size: 20, color: colors.tertiary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      bond.symbol,
+                      style: theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    if (bond.name != null)
+                      Text(
+                        bond.name!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: colors.muted),
+                      ),
+                    if (details.isNotEmpty)
+                      Text(
+                        details,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: colors.muted),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  PriceText(bond.coursActuel, style: theme.textTheme.titleSmall),
+                  // Pas de variation quotidienne pour une obligation : on
+                  // affiche la plage d'années de l'émission à la place.
+                  if (bond.yearRange != null) ...<Widget>[
+                    const SizedBox(height: 4),
+                    YearRangeChip(bond.yearRange!),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Actualités : onglet du marché.
-class NewsTab extends ConsumerWidget {
-  const NewsTab({super.key});
+class NewsTab extends ConsumerWidget {const NewsTab({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -453,52 +213,104 @@ class NewsTab extends ConsumerWidget {
         }
         return RefreshIndicator(
           onRefresh: () async => ref.invalidate(newsProvider),
-          child: ListView.builder(
+          child: ListView.separated(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             itemCount: feed.items.length + (feed.warning != null ? 1 : 0),
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (context, index) {
               if (feed.warning != null && index == 0) {
                 return _NewsWarningBanner(warning: feed.warning!);
               }
               final item = feed.items[index - (feed.warning != null ? 1 : 0)];
-              final theme = Theme.of(context);
-              return ListTile(
-                leading: const Icon(Icons.article_outlined),
-                title: Text(item.title ?? 'Actualité'),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    if (item.date != null)
-                      Text(
-                        item.date!,
-                        style: theme.textTheme.labelSmall
-                            ?.copyWith(color: theme.colorScheme.muted),
-                      ),
-                    if (item.summary != null)
-                      Text(
-                        item.summary!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall
-                            ?.copyWith(color: theme.colorScheme.muted),
-                      ),
-                  ],
-                ),
-                isThreeLine: item.summary != null,
-                // Lecture in-app : le lecteur d'article (le site source
-                // bloque souvent les navigateurs mobiles).
-                onTap: item.url != null
-                    ? () => context.push(Uri(
-                          path: '/marche/actualite',
-                          queryParameters: <String, String>{'url': item.url!},
-                        ).toString())
-                    : null,
-              );
+              return _NewsCard(item: item);
             },
           ),
         );
       },
+    );
+  }
+}
+
+/// Carte d'actualité : icône teintée, titre, date et résumé — lecture
+/// in-app (le site source bloque souvent les navigateurs mobiles).
+class _NewsCard extends StatelessWidget {
+  const _NewsCard({required this.item});
+
+  final NewsItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: item.url != null
+            ? () => context.push(Uri(
+                  path: '/marche/actualite',
+                  queryParameters: <String, String>{'url': item.url!},
+                ).toString())
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: colors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Icons.article_outlined,
+                    size: 20, color: colors.primary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      item.title ?? 'Actualité',
+                      style: theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    if (item.date != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(
+                          item.date!,
+                          style: theme.textTheme.labelSmall
+                              ?.copyWith(color: colors.muted),
+                        ),
+                      ),
+                    if (item.summary != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          item.summary!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: colors.muted),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (item.url != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8, left: 6),
+                  child: Icon(Icons.chevron_right,
+                      size: 20, color: colors.muted),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -514,7 +326,7 @@ class _NewsWarningBanner extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      margin: EdgeInsets.zero,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: colors.surfaceContainerHighest.withValues(alpha: 0.5),

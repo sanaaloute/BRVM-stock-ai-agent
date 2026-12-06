@@ -22,10 +22,14 @@ void main() {
                 tabs: <Widget>[
                   Tab(text: 'Actions', icon: Icon(Icons.leaderboard_outlined)),
                   Tab(
+                      text: 'Obligations',
+                      icon: Icon(Icons.account_balance_outlined)),
+                  Tab(
                       text: 'Prévisions',
                       icon: Icon(Icons.auto_graph_outlined)),
-                  Tab(text: 'Suivi', icon: Icon(Icons.star_outline)),
-                  Tab(text: 'SGI', icon: Icon(Icons.business_outlined)),
+                  Tab(
+                      text: 'Alertes',
+                      icon: Icon(Icons.notifications_outlined)),
                   Tab(text: 'Actualités', icon: Icon(Icons.newspaper_outlined)),
                 ],
               ),

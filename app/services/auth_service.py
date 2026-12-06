@@ -116,6 +116,7 @@ def request_code(identifier: str) -> dict[str, Any]:
     sent = _deliver_code(channel, ident, code)
     if not sent:
         return {"ok": False, "error": "delivery_failed"}
+    logger.info("audit otp.request channel=%s identifier=%s", channel, ident)
     result: dict[str, Any] = {"ok": True, "channel": channel}
     if config.AUTH_PROVIDER == "mock":
         result["dev_code"] = code  # dev/tests only; never set AUTH_PROVIDER=mock in prod
@@ -159,6 +160,7 @@ def verify_code(identifier: str, code: str) -> dict[str, Any]:
                 .where(models.OtpCode.id == row.id)
                 .values(attempts=models.OtpCode.attempts + 1)
             )
+        logger.info("audit otp.verify_failed identifier=%s attempts=%d", ident, row.attempts + 1)
         return {"ok": False, "error": "code_invalid"}
 
     with db_engine.session_scope() as s:
@@ -170,6 +172,7 @@ def verify_code(identifier: str, code: str) -> dict[str, Any]:
     user = get_or_create_app_user(**{row.channel: ident})
     if user is None:
         return {"ok": False, "error": "user_error"}
+    logger.info("audit otp.verify channel=%s identifier=%s", row.channel, ident)
     return {"ok": True, "user": user}
 
 
@@ -307,6 +310,7 @@ def delete_app_user(user: dict[str, Any], password: str | None = None, *, skip_p
         s.execute(delete(models.Device).where(models.Device.user_id == user_id))
         s.execute(delete(models.PortfolioDividend).where(models.PortfolioDividend.telegram_id == principal_id))
         s.execute(delete(models.PortfolioImport).where(models.PortfolioImport.telegram_id == principal_id))
+        s.execute(delete(models.Payment).where(models.Payment.principal_id == principal_id))
         for model in (
             models.Portfolio,
             models.Tracking,

@@ -127,6 +127,48 @@ class User(Base):
     )
     # Added by a later ALTER in the legacy code: TEXT on both backends.
     help_sent_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Subscription tier (app.services.tiers): free | standard | pro. Paid tiers
+    # carry an ISO expiry; the credit cycle downgrades them on access.
+    tier: Mapped[str] = mapped_column(Text, nullable=False, server_default="free")
+    tier_expires_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    # AI credits (app.services.pricing): NULL balance = cycle not yet opened —
+    # the first credit check assigns the tier allotment and opens its 30-day
+    # cycle.
+    credits_balance: Mapped[float | None] = mapped_column(Float, nullable=True)
+    credits_reset_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+
+
+class Payment(Base):
+    """Mobile-money subscription purchase via YengaPay hosted checkout.
+
+    The provider only notifies our webhook with the merchant ``reference``;
+    ``intent_id`` stores the provider's payment-intent id when the creation
+    response carries one (used for best-effort live status reconciliation).
+    """
+
+    __tablename__ = "payments"
+    __table_args__ = (
+        Index("idx_payments_user", "principal_id"),
+        Index("idx_payments_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    principal_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.telegram_id"), nullable=False
+    )
+    reference: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    intent_id: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    tier_target: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    amount_xof: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # pending | paid | failed | cancelled
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default="pending")
+    checkout_url: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    transaction_id: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    raw_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    paid_at: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 
 
 class Portfolio(Base):
@@ -246,6 +288,11 @@ class UsageDaily(Base):
     user_id: Mapped[str] = mapped_column(Text, primary_key=True)
     day: Mapped[str] = mapped_column(Text, primary_key=True)
     count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # Token metering + AI-credit spend (app.services.pricing); count doubles as
+    # the request counter on both quota modes.
+    tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    credits: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
 
 
 class ThreadActivity(Base):
@@ -277,7 +324,8 @@ class DigestSubscription(Base):
 class MarketSnapshot(Base):
     """Daily post-close snapshot of the full BRVM palmarès (one row per symbol
     per day). Refreshed by the scheduled job after market close; the mobile API
-    serves this instead of scraping on every request."""
+    serves this instead of scraping on every request. ``asset_type`` is 'stock'
+    for the actions palmarès and 'bond' for the obligations snapshot."""
 
     __tablename__ = "market_snapshots"
     __table_args__ = (Index("idx_market_snapshots_day", "day"),)
@@ -285,6 +333,7 @@ class MarketSnapshot(Base):
     id: Mapped[int] = mapped_column(_pk_int, primary_key=True, autoincrement=True)
     symbol: Mapped[str] = mapped_column(Text, nullable=False)
     day: Mapped[str] = mapped_column(Text, nullable=False)  # YYYY-MM-DD (UTC)
+    asset_type: Mapped[str] = mapped_column(Text, nullable=False, server_default="stock")
     name: Mapped[str | None] = mapped_column(Text, nullable=True)
     price: Mapped[float | None] = mapped_column(Float, nullable=True)
     prev_price: Mapped[float | None] = mapped_column(Float, nullable=True)

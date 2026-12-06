@@ -26,6 +26,7 @@ from langgraph.graph import StateGraph
 
 import config
 from app.models.llm import get_agent_llm, get_default_model
+from app.models.metering import UsageCollector
 from langgraph.checkpoint.memory import MemorySaver
 
 from app.agents.state import AgentState, NextWorker, WorkerName
@@ -198,7 +199,7 @@ def _build_supervisor_node(model: str):
     # ROUTER_MODEL (strict-format task), at temperature 0.
     llm = get_agent_llm("supervisor", model=config.ROUTER_MODEL or model, temperature=0.0)
 
-    def supervisor(state: AgentState) -> dict:
+    def supervisor(state: AgentState, config: RunnableConfig | None = None) -> dict:
         logger.info("[GRAPH] node=supervisor start")
         messages = state.get("messages") or []
         structured_data = state.get("structured_data")
@@ -255,7 +256,8 @@ def _build_supervisor_node(model: str):
 
         time_system = _get_supervisor_system()
         to_send = [SystemMessage(content=time_system)] + list(messages)
-        reply = llm.invoke(to_send)
+        # config carries the per-request metering callback (UsageCollector).
+        reply = llm.invoke(to_send, config=config)
         content = reply.content if hasattr(reply, "content") else str(reply)
         next_worker, multi_workers, multi_parallel = _parse_next(content)
         logger.info("[GRAPH] supervisor -> next=%s multi=%s", next_worker, multi_workers or None)
@@ -679,16 +681,25 @@ def _strip_reasoning(messages: list) -> list:
     return messages
 
 
-def _run_config(thread_id: str | None, telegram_user_id: int | None) -> dict:
+def _run_config(
+    thread_id: str | None,
+    telegram_user_id: int | None,
+    callbacks: list | None = None,
+) -> dict:
     configurable: dict[str, Any] = {"thread_id": thread_id or "default"}
     if telegram_user_id is not None:
         # Server-verified identity: portfolio tools read it from here (never from
         # the model's tool arguments).
         configurable["telegram_user_id"] = telegram_user_id
-    return {
+    run_config: dict[str, Any] = {
         "configurable": configurable,
         "recursion_limit": config.RECURSION_LIMIT,
     }
+    if callbacks:
+        # Per-request token metering (UsageCollector): propagates to every
+        # nested LLM call, including the worker ReAct subgraphs.
+        run_config["callbacks"] = callbacks
+    return run_config
 
 
 def _initial_run_state(graph, run_config: dict, query: str, telegram_user_id: int | None):
@@ -760,12 +771,12 @@ def run_agent(
 ) -> dict:
     model = model or get_default_model()
     graph = get_compiled_graph(model=model, checkpointer=checkpointer)
-    run_config = _run_config(thread_id, telegram_user_id)
+    usage_collector = UsageCollector()
+    run_config = _run_config(thread_id, telegram_user_id, callbacks=[usage_collector])
     initial, baseline, condensed = _initial_run_state(graph, run_config, query, telegram_user_id)
-
     # At most 2 attempts per model: one graph-level retry, only for transient
-    # LLM errors. If fallback models are configured (AFRIKIA_FALLBACK_MODELS)
-    # and the primary's upstream is down, try once on each fallback model.
+    # LLM errors. If fallback models are configured (AFRIKIA_/OPENROUTER_
+    # FALLBACK_MODELS) and the primary's upstream is down, try once on each.
     def _invoke_with_retries(g, attempts: int) -> dict:
         for attempt in range(attempts):
             try:
@@ -810,15 +821,26 @@ def run_agent(
                 raise
         raise RuntimeError("Agent invocation failed")
 
+    def _run_with_usage(g, attempts: int) -> dict:
+        result = _invoke_with_retries(g, attempts)
+        # Token usage of this run (all attempts incl. retried ones): the API
+        # meters AI credits from it (app.services.pricing).
+        result["_usage"] = usage_collector.snapshot()
+        return result
+
     try:
-        return _invoke_with_retries(graph, 2)
+        return _run_with_usage(graph, 2)
     except Exception as primary_err:
         if not _is_retryable_llm_error(primary_err):
             raise
-        # Fallback model chain (AFRIKIA_FALLBACK_MODELS, e.g.
-        # "qwen2.5-7b"): same provider, same key — only the model changes when
-        # the primary's upstream is down.
-        chain_raw = getattr(config, "AFRIKIA_FALLBACK_MODELS", "") or ""
+        # Fallback model chain (AFRIKIA_FALLBACK_MODELS / OPENROUTER_FALLBACK_MODELS,
+        # per the active provider): same provider, same key — only the model
+        # changes when the primary's upstream is down. Read live: tests rebind
+        # these config attrs at runtime.
+        if (getattr(config, "LLM_PROVIDER", "afrikia") or "afrikia") == "openrouter":
+            chain_raw = getattr(config, "OPENROUTER_FALLBACK_MODELS", "") or ""
+        else:
+            chain_raw = getattr(config, "AFRIKIA_FALLBACK_MODELS", "") or ""
         chain = [m.strip() for m in chain_raw.split(",") if m.strip()]
         last_err: Exception = primary_err
         for fb_model in chain:
@@ -830,7 +852,7 @@ def run_agent(
                     model, last_err, fb_model,
                 )
                 fb_graph = get_compiled_graph(model=fb_model, checkpointer=checkpointer)
-                return _invoke_with_retries(fb_graph, 1)
+                return _run_with_usage(fb_graph, 1)
             except Exception as fb_err:
                 last_err = fb_err
                 if isinstance(fb_err, ValueError):
@@ -933,7 +955,8 @@ def run_agent_stream(
     """
     model = model or get_default_model()
     graph = get_compiled_graph(model=model, checkpointer=checkpointer)
-    run_config = _run_config(thread_id, telegram_user_id)
+    usage_collector = UsageCollector()
+    run_config = _run_config(thread_id, telegram_user_id, callbacks=[usage_collector])
     initial, baseline, condensed = _initial_run_state(graph, run_config, query, telegram_user_id)
 
     yield {"type": "status", "node": "nlu", "label": _NODE_STATUS_LABELS["nlu"]}
@@ -966,6 +989,8 @@ def run_agent_stream(
                 yield {"type": "token", "node": node, "delta": text}
 
         result = dict(graph.get_state(run_config).values or {})
+        # Token usage of this run, for the API's AI-credit metering.
+        result["_usage"] = usage_collector.snapshot()
         if result.get("clarification"):
             _persist_clarification_turn(graph, run_config, condensed, query, result["clarification"])
             # Clarification travels via result["clarification"], not _fresh_reply.

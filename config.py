@@ -79,6 +79,13 @@ MAX_CONCURRENT_AGENTS = int(os.getenv("MAX_CONCURRENT_AGENTS", "4"))
 AGENT_QUEUE_TIMEOUT = float(os.getenv("AGENT_QUEUE_TIMEOUT", "60"))
 
 
+# SGI statement import: parsed per user per day at most (each parse fans out to
+
+# several LLM calls — cost backstop on top of AI-credit metering). 0 disables.
+
+SGI_IMPORT_DAILY_LIMIT = int(os.getenv("SGI_IMPORT_DAILY_LIMIT", "10").strip() or "10")
+
+
 
 # Security: shared secret sent as X-API-Key to call the Chat API.
 
@@ -140,10 +147,13 @@ else:
 
 
 
-# Afrikia (https://afrikia.neobytech.net/v1) is the only LLM provider used by
-# the app — OpenAI-compatible API.
-LLM_PROVIDER = "afrikia"
+# LLM provider: "afrikia" (self-hosted, flat infra cost — local dev) or
+# "openrouter" (per-token billing — production). The provider decides which
+# quota policy applies: OpenRouter turns on AI-credit metering/enforcement
+# (app/services/pricing.py), Afrikia keeps the simple daily request quota.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "afrikia").strip().lower() or "afrikia"
 
+# Afrikia (https://afrikia.neobytech.net/v1) — OpenAI-compatible API (dev).
 AFRIKIA_API_KEY = os.getenv("AFRIKIA_API_KEY", "").strip() or None
 AFRIKIA_BASE_URL = os.getenv("AFRIKIA_BASE_URL", "https://afrikia.neobytech.net/v1").strip().rstrip("/")
 AFRIKIA_MODEL = os.getenv("AFRIKIA_MODEL", "nemotron-3-nano").strip() or "nemotron-3-nano"
@@ -153,11 +163,30 @@ AFRIKIA_MODEL = os.getenv("AFRIKIA_MODEL", "nemotron-3-nano").strip() or "nemotr
 # the routing format (qwen2.5-7b misclassified greetings into clarify loops).
 AFRIKIA_FALLBACK_MODELS = os.getenv("AFRIKIA_FALLBACK_MODELS", "gemma4-e4b").strip()
 
+# OpenRouter (https://openrouter.ai) — production provider, billed per token.
+# Model ids are provider-prefixed (e.g. "deepseek/deepseek-chat-v3.1").
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip() or None
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip().rstrip("/")
+# Primary model: cheap and reliable — routing, workers and short answers.
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3.1").strip() or "deepseek/deepseek-chat-v3.1"
+# Stronger model for the deep-analysis agents (advisor, portfolio, analytics,
+# prediction, company_details): pricier per token, but AI credits price each
+# model at its real cost. Empty = every agent runs on the primary model.
+SYNTHESIS_MODEL = os.getenv("SYNTHESIS_MODEL", "").strip() or (
+    "anthropic/claude-sonnet-4.5" if LLM_PROVIDER == "openrouter" else ""
+) or None
+OPENROUTER_FALLBACK_MODELS = os.getenv("OPENROUTER_FALLBACK_MODELS", "").strip()
+# Optional attribution headers shown in the OpenRouter dashboard.
+OPENROUTER_APP_NAME = os.getenv("OPENROUTER_APP_NAME", "BRVM AI").strip()
+OPENROUTER_APP_URL = os.getenv("OPENROUTER_APP_URL", "").strip()
+
 # Per-task model split: routing/classification (NLU + supervisor) is a strict-
-# format task — gemma4-e4b follows it best and is the fastest (1.2s vs 8.5s+).
-# Workers and the general responder keep the primary model (prose quality).
-# Empty = routing uses the primary model too.
-ROUTER_MODEL = os.getenv("ROUTER_MODEL", "gemma4-e4b").strip() or None
+# format task — gemma4-e4b follows it best and is the fastest (1.2s vs 8.5s+)
+# on Afrikia; on OpenRouter the primary model routes fine. Empty/None =
+# routing uses the primary model too.
+ROUTER_MODEL = os.getenv(
+    "ROUTER_MODEL", "gemma4-e4b" if LLM_PROVIDER == "afrikia" else ""
+).strip() or None
 
 # Optional: override the model for every agent (wins over AFRIKIA_MODEL).
 LLM_MODEL = os.getenv("LLM_MODEL", "").strip() or None
@@ -332,3 +361,42 @@ SIKA_TABS_ENABLED = os.getenv("SIKA_TABS_ENABLED", "true").strip().lower() in ("
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin").strip() or "admin"
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 ADMIN_TOKEN_TTL_SECONDS = int(os.getenv("ADMIN_TOKEN_TTL_SECONDS", str(12 * 3600)).strip() or str(12 * 3600))
+
+
+# --- AI credits + subscriptions (app/services/pricing.py, tiers.py) ---
+# Credit enforcement is automatic: ON when LLM_PROVIDER=openrouter (real
+# per-token billing), OFF otherwise (Afrikia dev runs on flat infra costs).
+# Force either way with CREDITS_ENABLED=true|false.
+_raw_credits = os.getenv("CREDITS_ENABLED", "").strip().lower()
+CREDITS_ENABLED: bool | None = (
+    True if _raw_credits in ("1", "true", "yes", "on")
+    else False if _raw_credits in ("0", "false", "no", "off")
+    else None
+)
+# Optional JSON override of the tier catalog, e.g.
+# TIER_CATALOG_JSON={"free": {"monthly_credits": 30}, "pro": {"price_xof": 5000}}
+TIER_CATALOG_JSON = os.getenv("TIER_CATALOG_JSON", "").strip()
+
+# YengaPay mobile-money aggregator (https://yengapay.com): Orange Money, Moov,
+# Telecel, Coris, Wave… The LEGAL_AI_* names are accepted for back-compat with
+# the project's existing merchant account env files.
+def _yengapay_env(name: str, default: str = "") -> str:
+    return (
+        os.getenv(f"YENGAPAY_{name}")
+        or os.getenv(f"LEGAL_AI_YENGAPAY_{name}")
+        or default
+    ).strip()
+
+YENGAPAY_API_KEY = _yengapay_env("API_KEY")
+YENGAPAY_GROUP_ID = _yengapay_env("GROUP_ID")
+YENGAPAY_PROJECT_ID = _yengapay_env("PROJECT_ID")
+YENGAPAY_ENVIRONMENT = _yengapay_env("ENVIRONMENT", "production").lower()
+YENGAPAY_WEBHOOK_SECRET = _yengapay_env("WEBHOOK_SECRET")
+
+# Payment intent creation throttle: max new checkout intents per user per hour
+# (anti-spam on the provider + DB). 0 disables.
+PAYMENT_INTENT_HOURLY_LIMIT = int(os.getenv("PAYMENT_INTENT_HOURLY_LIMIT", "10").strip() or "10")
+
+# Abandoned checkout intents are cancelled after this many days pending
+# (YengaPay checkout sessions expire well before that).
+PAYMENT_PENDING_CANCEL_DAYS = int(os.getenv("PAYMENT_PENDING_CANCEL_DAYS", "7").strip() or "7")

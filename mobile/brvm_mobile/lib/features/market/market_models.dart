@@ -10,6 +10,7 @@ class PalmaresStock {
     this.variationPct,
     this.volume,
     this.capitalisation,
+    this.history = const <double>[],
   });
 
   factory PalmaresStock.fromJson(Map<String, dynamic> json) => PalmaresStock(
@@ -21,6 +22,7 @@ class PalmaresStock {
         asDouble(json['variation_pct']) ?? asDouble(json['variation']),
     volume: asDouble(json['volume']),
     capitalisation: asDouble(json['capitalisation']),
+    history: asDoubleList(json['history']),
   );
 
   final String symbol;
@@ -30,6 +32,10 @@ class PalmaresStock {
   final double? variationPct;
   final double? volume;
   final double? capitalisation;
+
+  /// Mini-historique (~1 mois de clôtures) fourni par le backend pour le
+  /// sparkline des cartes du palmarès ; vide quand indisponible.
+  final List<double> history;
 }
 
 /// Extraction des entrées courtier depuis la section `brokers` de la
@@ -155,8 +161,12 @@ class BrokerEntry {
     final value = (name ?? '').trim();
     final explicit = RegExp(r'\(([^()]+)\)\s*$').firstMatch(value);
     if (explicit != null) return explicit.group(1)!.trim();
-    return _deriveSigle(fullName);
+    return deriveSigle(fullName);
   }
+
+  /// Sigle dérivé d'un nom de SGI hors registre (ex. nom saisi librement) :
+  /// exposé pour les écrans qui n'ont qu'une chaîne, pas un [BrokerEntry].
+  static String deriveSigle(String value) => _deriveSigle(value);
 
   static String _deriveSigle(String value) {
     const ignored = <String>{
@@ -277,4 +287,60 @@ class NewsArticle {
   final String? date;
   final String? url;
   final String? text;
+}
+
+/// Obligation cotée à la BRVM (marché obligataire) : métadonnées du registre
+/// (taux du coupon, échéance, nominal) + dernier cours du snapshot quotidien.
+class BondEntry {
+  const BondEntry({
+    required this.symbol,
+    this.name,
+    this.issuer,
+    this.category,
+    this.couponRate,
+    this.maturity,
+    this.nominal,
+    this.coursActuel,
+    this.coursVeille,
+    this.variationPct,
+    this.day,
+  });
+
+  factory BondEntry.fromJson(Map<String, dynamic> json) => BondEntry(
+    symbol: asString(json['symbol']) ?? '',
+    name: asString(json['name']),
+    issuer: asString(json['issuer']),
+    category: asString(json['category']),
+    couponRate: asDouble(json['coupon_rate']),
+    maturity: asString(json['maturity']),
+    nominal: asDouble(json['nominal']),
+    coursActuel: asDouble(json['cours_actuel']),
+    coursVeille: asDouble(json['cours_veille']),
+    variationPct: asDouble(json['variation_pct']),
+    day: asString(json['day']),
+  );
+
+  final String symbol;
+  final String? name;
+  final String? issuer;
+  final String? category; // État, Régionales, Privées…
+  final double? couponRate;
+  final String? maturity;
+  final double? nominal;
+  final double? coursActuel;
+  final double? coursVeille;
+  final double? variationPct;
+  final String? day;
+
+  /// Plage « 2024-2029 » extraite du nom de l'émission (année d'émission -
+  /// année d'échéance) ; sinon l'année d'échéance seule. Null si aucune
+  /// année connue.
+  String? get yearRange {
+    final n = name;
+    if (n != null) {
+      final match = RegExp(r'\b\d{4}-\d{4}\b').firstMatch(n);
+      if (match != null) return match.group(0);
+    }
+    return maturity;
+  }
 }

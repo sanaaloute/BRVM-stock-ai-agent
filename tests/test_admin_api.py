@@ -55,6 +55,9 @@ def _pin_env():
     config.RATE_LIMIT_PER_MINUTE = 0
     config.ADMIN_USERNAME = ADMIN_USERNAME
     config.ADMIN_PASSWORD = ADMIN_PASSWORD
+    # Quota-reset test asserts the legacy daily request quota: credits off
+    # (a local .env with CREDITS_ENABLED=true must not flip the policy).
+    config.CREDITS_ENABLED = False
     admin_mod._login_hits.clear()
     client.cookies.clear()  # admin session cookie must not leak between tests
     try:
@@ -111,17 +114,33 @@ def test_admin_docs_require_auth():
     assert client.get("/admin/docs-assets/swagger-ui-bundle.js").status_code == 401
     assert client.get("/admin/docs-assets/swagger-ui.css").status_code == 401
     h = _ah()
-    r = client.get("/admin/docs", headers=h)
-    assert r.status_code == 200 and "swagger" in r.text.lower()
-    # assets are vendored locally — no CDN dependency
-    assert "/admin/docs-assets/swagger-ui-bundle.js" in r.text
-    assert "cdn.jsdelivr.net" not in r.text
-    assert "cdn" not in r.headers.get("content-security-policy", "")
+    # /admin/docs now points into the dashboard's docs tab (single admin page).
+    r = client.get("/admin/docs", headers=h, follow_redirects=False)
+    assert r.status_code == 308 and r.headers["location"].endswith("/admin/dashboard#docs")
+    # Vendored Swagger assets stay gated and served from the same origin.
     assert client.get("/admin/docs-assets/swagger-ui-bundle.js", headers=h).status_code == 200
     assert client.get("/admin/docs-assets/swagger-ui.css", headers=h).status_code == 200
     r = client.get("/admin/openapi.json", headers=h)
     assert r.status_code == 200
     assert "/chat" in r.json()["paths"]
+
+
+def test_admin_cookie_secure_flag_behind_https_ingress():
+    """Behind the TLS-terminating tunnel (X-Forwarded-Proto: https) the admin
+    session cookie must carry Secure; on plain local HTTP it must not (or the
+    cookie would be rejected and the dashboard login would loop)."""
+    r = client.post(
+        "/admin/v1/login",
+        json={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD},
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    assert r.status_code == 200, r.text
+    assert "Secure" in r.headers.get("set-cookie", "")
+    client.cookies.clear()
+    r2 = client.post("/admin/v1/login", json={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    assert r2.status_code == 200, r2.text
+    assert "Secure" not in r2.headers.get("set-cookie", "")
+    client.cookies.clear()
 
 
 def test_login_sets_cookie_and_cookie_grants_access():

@@ -124,3 +124,22 @@ async def timeseries_loop() -> None:
         except Exception as e:
             logger.exception("Daily timeseries update failed: %s", e)
         await asyncio.sleep(DAILY_INTERVAL_SEC)
+
+
+async def payment_cleanup_loop() -> None:
+    """Once at startup, then every 24h: cancel abandoned pending purchases
+    (checkout never completed — the YengaPay session expires long before)."""
+    from app.utils.user_db import cancel_stale_pending_payments
+
+    while True:
+        try:
+            cancelled = await asyncio.to_thread(
+                cancel_stale_pending_payments, config.PAYMENT_PENDING_CANCEL_DAYS
+            )
+            if cancelled:
+                logger.info("Cancelled %d abandoned pending payment(s).", cancelled)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning("Payment cleanup failed: %s", e)
+        await asyncio.sleep(DAILY_INTERVAL_SEC)

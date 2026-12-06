@@ -7,17 +7,20 @@ import 'core/config.dart';
 import 'core/providers.dart';
 import 'core/push_service.dart';
 import 'core/theme_provider.dart';
-import 'features/alerts/alerts_screen.dart';
 import 'features/auth/identifier_screen.dart';
 import 'features/chat/chat_screen.dart';
 import 'features/chat/conversations_screen.dart';
 import 'features/market/article_screen.dart';
+import 'features/market/bond_detail_screen.dart';
 import 'features/market/broker_detail_screen.dart';
 import 'features/market/market_screen.dart';
 import 'features/market/stock_detail_screen.dart';
+import 'features/portfolio/portfolio_import_screen.dart';
 import 'features/portfolio/portfolio_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/settings/terms_screen.dart';
+import 'features/sgi/sgi_screen.dart';
+import 'features/subscription/subscription_screen.dart';
 import 'features/updates/app_update_models.dart';
 import 'features/updates/app_update_providers.dart';
 import 'features/updates/update_dialog.dart';
@@ -56,6 +59,10 @@ ThemeData _buildTheme(Brightness brightness) {
     onSurface: dark ? AppPalette.darkOnSurface : const Color(0xFF16202B),
     surfaceContainerHighest:
         dark ? const Color(0xFF182233) : const Color(0xFFE9EEF4),
+    // Accent tertiaire (bleu-cyan) : dividendes, détails de graphiques,
+    // liens — complète le duo émeraude/doré (ref. new-design-ref).
+    tertiary: dark ? const Color(0xFF5CC8F0) : const Color(0xFF0284C7),
+    onTertiary: dark ? const Color(0xFF06202B) : Colors.white,
     // Textes secondaires : contrastes ≥ 4,5:1 sur les surfaces sombres.
     onSurfaceVariant: dark ? const Color(0xFF9BA7B8) : const Color(0xFF57657A),
     outline: dark ? const Color(0xFF5C6675) : const Color(0xFF8A97A8),
@@ -116,6 +123,18 @@ ThemeData _buildTheme(Brightness brightness) {
     dialogTheme: DialogThemeData(
       backgroundColor: cardColor,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    ),
+    // TabBar « pilule » : indicateur émeraude plein, libellés non sélectionnés
+    // atténués — aligné sur les onglets à soulignement des références.
+    tabBarTheme: TabBarThemeData(
+      indicatorSize: TabBarIndicatorSize.label,
+      labelColor: scheme.primary,
+      unselectedLabelColor: scheme.onSurfaceVariant,
+      indicatorColor: scheme.primary,
+      labelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+      unselectedLabelStyle:
+          const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
+      dividerColor: Colors.transparent,
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor:
@@ -212,15 +231,29 @@ final routerProvider = Provider<GoRouter>((ref) {
                 ),
               ),
               GoRoute(
-                path: '/marche/courtier/:id',
-                builder: (context, state) => BrokerDetailScreen(
-                  id: int.tryParse(state.pathParameters['id'] ?? '') ?? 0,
+                path: '/marche/obligation/:symbol',
+                builder: (context, state) => BondDetailScreen(
+                  symbol: state.pathParameters['symbol'] ?? '',
                 ),
               ),
               GoRoute(
                 path: '/marche/actualite',
                 builder: (context, state) => ArticleScreen(
                   url: state.uri.queryParameters['url'] ?? '',
+                ),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: <RouteBase>[
+              GoRoute(
+                path: '/sgi',
+                builder: (context, state) => const SgiScreen(),
+              ),
+              GoRoute(
+                path: '/sgi/courtier/:id',
+                builder: (context, state) => BrokerDetailScreen(
+                  id: int.tryParse(state.pathParameters['id'] ?? '') ?? 0,
                 ),
               ),
             ],
@@ -235,13 +268,9 @@ final routerProvider = Provider<GoRouter>((ref) {
                 path: '/portefeuille/form',
                 builder: (context, state) => const PositionFormScreen(),
               ),
-            ],
-          ),
-          StatefulShellBranch(
-            routes: <RouteBase>[
               GoRoute(
-                path: '/alertes',
-                builder: (context, state) => const AlertsScreen(),
+                path: '/portefeuille/importer',
+                builder: (context, state) => const PortfolioImportScreen(),
               ),
             ],
           ),
@@ -254,6 +283,10 @@ final routerProvider = Provider<GoRouter>((ref) {
               GoRoute(
                 path: '/moi/conditions',
                 builder: (context, state) => const TermsScreen(),
+              ),
+              GoRoute(
+                path: '/moi/abonnement',
+                builder: (context, state) => const SubscriptionScreen(),
               ),
             ],
           ),
@@ -272,8 +305,8 @@ class HomeShell extends ConsumerStatefulWidget {
   static const _destinations = <_Destination>[
     _Destination('Chat', Icons.chat_bubble_outline, Icons.chat_bubble),
     _Destination('Marché', Icons.candlestick_chart_outlined, Icons.candlestick_chart),
+    _Destination('SGI', Icons.business_outlined, Icons.business),
     _Destination('Portefeuille', Icons.pie_chart_outline, Icons.pie_chart),
-    _Destination('Alertes', Icons.notifications_outlined, Icons.notifications),
     _Destination('Moi', Icons.person_outline, Icons.person),
   ];
 
@@ -346,7 +379,7 @@ class _KoraAppState extends ConsumerState<KoraApp> {
     PushService.instance.onNavigate = (tab) {
       final router = ref.read(routerProvider);
       const valid = <String>{
-        'chat', 'marche', 'portefeuille', 'alertes', 'moi',
+        'chat', 'marche', 'sgi', 'portefeuille', 'moi',
       };
       router.go(valid.contains(tab) ? '/$tab' : '/chat');
     };

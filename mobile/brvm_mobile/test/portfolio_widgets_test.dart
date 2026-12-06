@@ -6,7 +6,7 @@ import 'package:brvm_mobile/features/market/market_models.dart';
 import 'package:brvm_mobile/features/market/market_providers.dart';
 import 'package:brvm_mobile/features/portfolio/portfolio_allocation_chart.dart';
 import 'package:brvm_mobile/features/portfolio/portfolio_chart.dart';
-import 'package:brvm_mobile/features/portfolio/portfolio_import_dialog.dart';
+import 'package:brvm_mobile/features/portfolio/portfolio_import_screen.dart';
 import 'package:brvm_mobile/features/portfolio/portfolio_models.dart';
 import 'package:brvm_mobile/features/portfolio/portfolio_providers.dart';
 import 'package:brvm_mobile/features/portfolio/portfolio_screen.dart';
@@ -187,11 +187,51 @@ void main() {
     expect(formatSignedFcfa(null), '—');
   });
 
-  testWidgets('SGI import dialog explains preview and privacy', (tester) async {
+  test('resolveBrokerSigle matches registry, subsets and free text', () {
+    const brokers = <BrokerEntry>[
+      BrokerEntry(raw: <String, dynamic>{}, name: 'PHOENIX CAPITAL MANAGEMENT'),
+      BrokerEntry(raw: <String, dynamic>{}, name: 'BOA CAPITAL SECURITIES'),
+      BrokerEntry(
+        raw: <String, dynamic>{},
+        name: "SOCIETE BURKINABE D'INTERMEDIATION FINANCIERE (SBIF)",
+      ),
+    ];
+    // Correspondance exacte (casse et accents normalisés).
+    expect(
+      resolveBrokerSigle('Phoenix Capital Management', brokers),
+      'PCM',
+    );
+    // Sous-ensemble de mots du nom stocké plus court.
+    expect(resolveBrokerSigle('BOA Securities', brokers), 'BCS');
+    // Sigle explicite entre parenthèses du registre.
+    expect(
+      resolveBrokerSigle("SOCIETE BURKINABE D'INTERMEDIATION FINANCIERE", brokers),
+      'SBIF',
+    );
+    // SGI hors registre : initiales dérivées du nom stocké.
+    expect(resolveBrokerSigle('Moca Securities', brokers), 'MOCA');
+    // Valeurs vides ou « Non affecté » : rien à afficher.
+    expect(resolveBrokerSigle('', brokers), isNull);
+    expect(resolveBrokerSigle('Non affecté', brokers), isNull);
+  });
+
+  testWidgets('SGI import screen explains the wizard and privacy', (
+    tester,
+  ) async {
     await tester.pumpWidget(
-      const ProviderScope(child: MaterialApp(home: SgiImportDialog())),
+      ProviderScope(
+        overrides: <Override>[
+          // Pas de réseau dans le test : listes vides pour symboles et SGI.
+          allSymbolsProvider.overrideWithValue(
+            const AsyncData<List<String>>(<String>[]),
+          ),
+          brokersProvider.overrideWith((ref) async => <BrokerEntry>[]),
+        ],
+        child: const MaterialApp(home: PortfolioImportScreen()),
+      ),
     );
     expect(find.text('Importer un document SGI'), findsOneWidget);
+    expect(find.textContaining('Étape 1/3'), findsOneWidget);
     expect(find.textContaining('n’est pas conservé'), findsOneWidget);
     expect(find.text('Choisir le document'), findsOneWidget);
     expect(find.text('Annuler'), findsOneWidget);

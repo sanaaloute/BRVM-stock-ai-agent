@@ -60,6 +60,18 @@ def make_docx(text: str) -> bytes:
     return output.getvalue()
 
 
+def make_xlsx(rows: list[list]) -> bytes:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    for row in rows:
+        sheet.append(row)
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
 def test_pdf_and_docx_text_extraction():
     pdf_text, _ = sgi_import.extract_document_text("statement.pdf", make_pdf("NTLC 10 50000"))
     assert "NTLC" in pdf_text
@@ -67,10 +79,37 @@ def test_pdf_and_docx_text_extraction():
     assert "NTLC" in docx_text
 
 
+def test_xlsx_and_csv_text_extraction():
+    xlsx_text, _ = sgi_import.extract_document_text(
+        "releve.xlsx",
+        make_xlsx([["Symbole", "Quantité", "Prix"], ["NTLC", 10, 50000]]),
+    )
+    assert "NTLC" in xlsx_text
+    assert "50000" in xlsx_text
+
+    csv_text, _ = sgi_import.extract_document_text(
+        "releve.csv",
+        "Symbole;Quantité;Prix\nNTLC;10;50000\n".encode("utf-8"),
+    )
+    assert "NTLC" in csv_text
+    # Latin-1 (French Excel export) is decoded as well.
+    latin1_text, _ = sgi_import.extract_document_text(
+        "releve.csv",
+        "Symbole;Opération\nNTLC;Acheté\n".encode("latin-1"),
+    )
+    assert "Acheté" in latin1_text
+
+
 def test_document_format_and_empty_errors():
     with pytest.raises(sgi_import.DocumentError) as error:
         sgi_import.extract_document_text("statement.doc", b"legacy")
     assert error.value.code == "legacy_doc"
+    with pytest.raises(sgi_import.DocumentError) as error:
+        sgi_import.extract_document_text("statement.xls", b"legacy")
+    assert error.value.code == "legacy_doc"
+    with pytest.raises(sgi_import.DocumentError) as error:
+        sgi_import.extract_document_text("statement.txt", b"plain text")
+    assert error.value.code == "unsupported_format"
     with pytest.raises(sgi_import.DocumentError) as error:
         sgi_import.extract_document_text("statement.pdf", make_pdf(""))
     assert error.value.code == "no_text"
@@ -87,15 +126,19 @@ def test_llm_extraction_and_validation(monkeypatch):
             {"symbol": "UNKNOWN", "side": "buy", "date": "2026-02-01", "quantity": 1, "price": 1},
         ])
 
-        def invoke(self, messages):
+        def invoke(self, messages, config=None):
             return self
 
-    monkeypatch.setattr(sgi_import, "get_llm", lambda: FakeLlm())
+    monkeypatch.setattr(sgi_import, "get_llm", lambda **kwargs: FakeLlm())
     transactions, warnings = sgi_import.extract_transactions("Relevé SGI")
-    assert len(transactions) == 2
+    # Review mode keeps the invalid row, flagged, instead of dropping it.
+    assert len(transactions) == 3
     assert transactions[0]["side"] == "buy"
+    assert transactions[0]["issues"] == []
     assert transactions[1]["side"] == "sell"
-    assert len(warnings) == 1
+    assert transactions[2]["symbol"] == "UNKNOWN"
+    assert any("symbole BRVM inconnu" in issue for issue in transactions[2]["issues"])
+    assert warnings == []
 
 
 def test_strict_validation_rejects_duplicates():
@@ -106,6 +149,79 @@ def test_strict_validation_rejects_duplicates():
     with pytest.raises(sgi_import.DocumentError) as error:
         sgi_import.validate_transactions(raw, strict=True)
     assert error.value.code == "duplicate_transaction"
+
+
+def test_review_mode_keeps_invalid_and_duplicate_rows():
+    raw = [
+        {"symbol": "NTLC", "side": "buy", "date": "2026-01-15", "quantity": 1, "price": 50000},
+        {"symbol": "NTLC", "side": "buy", "date": "2026-01-15", "quantity": 1, "price": 50000},
+        {"symbol": "NTLC", "side": "buy", "date": "pas une date", "quantity": None, "price": 50000},
+    ]
+    transactions, _ = sgi_import.validate_transactions(raw, review=True)
+    assert len(transactions) == 3
+    assert transactions[0]["issues"] == []
+    assert transactions[1]["issues"] == ["doublon d'une ligne précédente"]
+    assert any("date" in issue for issue in transactions[2]["issues"])
+    assert any("quantité" in issue for issue in transactions[2]["issues"])
+
+
+def test_coupon_side_maps_to_dividend():
+    transactions, _ = sgi_import.validate_transactions([
+        {"symbol": "NTLC", "side": "coupon", "date": "2026-02-15", "amount": 2500},
+    ])
+    assert transactions[0]["side"] == "dividend"
+    assert transactions[0]["amount"] == 2500
+
+
+def test_chunked_extraction_merges_all_chunks(monkeypatch):
+    """A multi-stock statement is split into chunks; every chunk's rows are
+    merged (this is what makes large statements work at all)."""
+    class FakeLlm:
+        def invoke(self, messages, config=None):
+            text = messages[-1].content
+            rows = []
+            if "NTLC" in text:
+                rows.append({"symbol": "NTLC", "side": "achat", "date": "2026-01-15", "quantity": 10, "price": 50000})
+            if "SGBC" in text:
+                rows.append({"symbol": "SGBC", "side": "achat", "date": "2026-01-15", "quantity": 2, "price": 30000})
+            self.content = json.dumps(rows)
+            return self
+
+    monkeypatch.setattr(sgi_import, "get_llm", lambda **kwargs: FakeLlm())
+    monkeypatch.setattr(sgi_import, "EXTRACTION_CHUNK_CHARS", 200)
+    text = "NTLC 10 50000\n" + "filler line du relevé\n" * 30 + "SGBC 2 30000\n"
+    transactions, _ = sgi_import.extract_transactions(text)
+    symbols = {tx["symbol"] for tx in transactions}
+    assert symbols == {"NTLC", "SGBC"}
+
+
+def test_truncated_llm_json_is_salvaged(monkeypatch):
+    class FakeLlm:
+        # Token budget cut the array before the closing bracket.
+        content = (
+            '[{"symbol": "NTLC", "side": "achat", "date": "2026-01-15", "quantity": 10, "price": 50000}, '
+            '{"symbol": "SGBC", "side": "achat", "date": "2026-01-15", "quantity": 2, "price": 30000}, '
+            '{"symbol": "BOAC", "side": "achat", "date": "2026-01'
+        )
+
+        def invoke(self, messages, config=None):
+            return self
+
+    monkeypatch.setattr(sgi_import, "get_llm", lambda **kwargs: FakeLlm())
+    transactions, warnings = sgi_import.extract_transactions("Relevé SGI")
+    assert {tx["symbol"] for tx in transactions} == {"NTLC", "SGBC"}
+    assert any("partiellement" in warning for warning in warnings)
+
+
+def test_extraction_fails_when_every_chunk_fails(monkeypatch):
+    class FakeLlm:
+        def invoke(self, messages, config=None):
+            raise RuntimeError("provider down")
+
+    monkeypatch.setattr(sgi_import, "get_llm", lambda **kwargs: FakeLlm())
+    with pytest.raises(sgi_import.DocumentError) as error:
+        sgi_import.extract_transactions("Relevé SGI")
+    assert error.value.code == "extraction_failed"
 
 
 def test_apply_import_and_history(temp_db, monkeypatch):
@@ -227,7 +343,7 @@ def test_parse_and_confirm_api(temp_db, monkeypatch):
     monkeypatch.setattr(
         sgi_import,
         "extract_transactions",
-        lambda text: (transactions, ["test warning"]),
+        lambda text, usage_collector=None: (transactions, ["test warning"]),
     )
     app = FastAPI()
     app.include_router(router)

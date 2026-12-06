@@ -54,7 +54,10 @@ services:
       - DATABASE_URL=postgresql://brvm:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}@db:5432/brvm
       - API_PORT=8000
       - API_BIND=0.0.0.0
-      - AFRIKIA_API_KEY=${AFRIKIA_API_KEY:?Set AFRIKIA_API_KEY in .env (see .env.example)}
+      # LLM provider: afrikia (dev) | openrouter (prod — needs OPENROUTER_API_KEY
+      # in .env; it flows through env_file, as do YENGAPAY_* / CREDITS_ENABLED).
+      - LLM_PROVIDER=${LLM_PROVIDER:-afrikia}
+      - AFRIKIA_API_KEY=${AFRIKIA_API_KEY:-}
       - AFRIKIA_BASE_URL=${AFRIKIA_BASE_URL:-https://afrikia.neobytech.net/v1}
       - AFRIKIA_MODEL=${AFRIKIA_MODEL:-nemotron-3-nano}
       - TZ=${TZ:-Africa/Abidjan}

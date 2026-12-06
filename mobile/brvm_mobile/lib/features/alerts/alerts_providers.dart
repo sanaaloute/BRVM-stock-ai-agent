@@ -129,9 +129,19 @@ class AlertsNotifier extends AsyncNotifier<List<PriceAlert>> {
   }
 
   Future<void> delete(String id) async {
+    // Suppression optimiste : l'élément quitte immédiatement la liste — le
+    // Dismissible exige son retrait au rebuild qui suit onDismissed. En cas
+    // d'échec réseau, le rechargement restaure l'alerte.
+    final current = state.valueOrNull;
+    if (current != null) {
+      state = AsyncData(<PriceAlert>[
+        for (final alert in current)
+          if (alert.id != id) alert,
+      ]);
+    }
     try {
       await ref.read(alertsRepositoryProvider).delete(id);
-    } finally {
+    } catch (_) {
       ref.invalidateSelf();
     }
   }

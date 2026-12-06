@@ -36,6 +36,8 @@ class Position {
   const Position({
     required this.symbol,
     this.sgi = 'Non affecté',
+    this.assetType = 'stock',
+    this.companyName,
     this.sector,
     this.quantity,
     this.avgBuyPrice,
@@ -50,6 +52,8 @@ class Position {
   factory Position.fromJson(Map<String, dynamic> json) => Position(
     symbol: asString(json['symbol']) ?? '',
     sgi: asString(json['sgi']) ?? 'Non affecté',
+    assetType: asString(json['asset_type']) ?? 'stock',
+    companyName: asString(json['company_name']),
     sector: asString(json['sector']),
     quantity: asDouble(json['quantity']),
     avgBuyPrice: asDouble(json['avg_buy_price']),
@@ -63,6 +67,8 @@ class Position {
 
   final String symbol;
   final String sgi;
+  final String assetType; // 'stock' (action) | 'bond' (obligation)
+  final String? companyName;
   final String? sector;
   final double? quantity;
   final double? avgBuyPrice;
@@ -74,12 +80,14 @@ class Position {
   final List<Lot> lots;
 }
 
-/// Dividende enregistré : une ligne de paiement unitaire.
+/// Dividende enregistré : une ligne de paiement unitaire. Pour une
+/// obligation, il s'agit d'un coupon (assetType == 'bond').
 class DividendEntry {
   const DividendEntry({
     this.id,
     required this.symbol,
     this.sgi = 'Non affecté',
+    this.assetType = 'stock',
     this.sector,
     this.amount,
     this.paymentDate,
@@ -89,6 +97,7 @@ class DividendEntry {
     id: asInt(json['id']),
     symbol: asString(json['symbol']) ?? '',
     sgi: asString(json['sgi']) ?? 'Non affecté',
+    assetType: asString(json['asset_type']) ?? 'stock',
     sector: asString(json['sector']),
     amount: asDouble(json['amount']),
     paymentDate: asString(json['payment_date']),
@@ -97,6 +106,7 @@ class DividendEntry {
   final int? id;
   final String symbol;
   final String sgi;
+  final String assetType;
   final String? sector;
   final double? amount;
   final String? paymentDate;
@@ -201,40 +211,57 @@ class PortfolioData {
 }
 
 class SgiTransaction {
+  /// Transaction extraite d'un relevé SGI. Les champs sont nullables : en mode
+  /// révision, les lignes incomplètes ou invalides sont conservées (avec
+  /// [issues]) pour être corrigées par l'utilisateur avant confirmation.
   const SgiTransaction({
-    required this.symbol,
-    required this.side,
-    required this.date,
-    required this.quantity,
-    required this.price,
+    this.symbol,
+    this.side,
+    this.date,
+    this.quantity,
+    this.price,
     this.amount,
     this.sgi = 'Non affecté',
+    this.issues = const <String>[],
   });
 
   factory SgiTransaction.fromJson(Map<String, dynamic> json) => SgiTransaction(
-    symbol: asString(json['symbol']) ?? '',
-    side: asString(json['side']) ?? 'buy',
-    date: asString(json['date']) ?? '',
-    quantity: asDouble(json['quantity']) ?? 0,
-    price: asDouble(json['price']) ?? 0,
+    symbol: asString(json['symbol']),
+    side: asString(json['side']),
+    date: asString(json['date']),
+    quantity: asDouble(json['quantity']),
+    price: asDouble(json['price']),
     amount: asDouble(json['amount']),
     sgi: asString(json['sgi']) ?? 'Non affecté',
+    issues: (json['issues'] as List<dynamic>? ?? const <dynamic>[])
+        .map((issue) => issue.toString())
+        .toList(),
   );
 
-  final String symbol;
-  final String side;
-  final String date;
-  final double quantity;
-  final double price;
+  final String? symbol;
+  final String? side;
+  final String? date;
+  final double? quantity;
+  final double? price;
   final double? amount;
   final String sgi;
+  final List<String> issues;
+
+  /// La ligne peut être confirmée : tous les champs requis sont présents.
+  bool get isComplete {
+    if ((symbol ?? '').isEmpty || side == null || (date ?? '').isEmpty) {
+      return false;
+    }
+    if (side == 'dividend') return (amount ?? 0) > 0;
+    return (quantity ?? 0) > 0 && (price ?? 0) > 0;
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'symbol': symbol,
     'side': side,
     'date': date,
-    'quantity': quantity,
-    'price': price,
+    'quantity': quantity ?? 0,
+    'price': price ?? 0,
     'amount': amount,
     'sgi': sgi,
   };

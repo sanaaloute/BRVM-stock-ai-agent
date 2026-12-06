@@ -182,7 +182,7 @@
     <nav>
       <button id="nav-overview" class="active" type="button">Overview</button>
       <button id="nav-users" type="button">Users</button>
-      <a class="docs-link" href="/admin/docs" target="_blank" rel="noopener noreferrer">API docs ↗</a>
+      <button id="nav-docs" type="button">API docs</button>
     </nav>
     <button class="logout" id="logout-btn" type="button">Log out</button>
   </header>
@@ -276,6 +276,18 @@
         </div>
       </div>
     </section>
+
+    <section id="tab-docs" hidden>
+      <div class="section-head">
+        <h2>API documentation</h2>
+        <div class="actions">
+          <span class="updated">Interactive — served from this origin only</span>
+        </div>
+      </div>
+      <div class="panel">
+        <div id="swagger-ui">Loading…</div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -366,15 +378,40 @@ function showApp() {
   $("app").hidden = false;
   loadOverview();
   loadUsers();
+  if (location.hash === "#docs") switchTab("docs");
+}
+
+/* --- docs tab: Swagger UI, vendored locally, loaded on demand --- */
+let docsLoaded = false;
+function loadDocs() {
+  if (docsLoaded) return;
+  docsLoaded = true;
+  const css = document.createElement("link");
+  css.rel = "stylesheet";
+  css.href = "/admin/docs-assets/swagger-ui.css";
+  document.head.appendChild(css);
+  const script = document.createElement("script");
+  script.src = "/admin/docs-assets/swagger-ui-bundle.js";
+  script.onload = () => {
+    window.ui = SwaggerUIBundle({
+      url: "/admin/openapi.json",
+      dom_id: "#swagger-ui",
+      deepLinking: true,
+      displayOperationId: false,
+      persistAuthorization: false,
+    });
+  };
+  script.onerror = () => { $("swagger-ui").textContent = "Failed to load the Swagger bundle."; };
+  document.body.appendChild(script);
 }
 
 function switchTab(name) {
-  $("nav-overview").classList.toggle("active", name === "overview");
-  $("nav-users").classList.toggle("active", name === "users");
-  $("nav-overview").setAttribute("aria-current", name === "overview" ? "page" : "false");
-  $("nav-users").setAttribute("aria-current", name === "users" ? "page" : "false");
-  $("tab-overview").hidden = name !== "overview";
-  $("tab-users").hidden = name !== "users";
+  for (const t of ["overview", "users", "docs"]) {
+    $("nav-" + t).classList.toggle("active", name === t);
+    $("nav-" + t).setAttribute("aria-current", name === t ? "page" : "false");
+    $("tab-" + t).hidden = name !== t;
+  }
+  if (name === "docs") loadDocs();
 }
 
 /* --- delta chips (period-over-period) --- */
@@ -851,6 +888,7 @@ $("logout-btn").addEventListener("click", async () => {
 });
 $("nav-overview").addEventListener("click", () => switchTab("overview"));
 $("nav-users").addEventListener("click", () => switchTab("users"));
+$("nav-docs").addEventListener("click", () => switchTab("docs"));
 $("refresh-overview").addEventListener("click", loadOverview);
 $("refresh-users").addEventListener("click", loadUsers);
 $("drawer-close").addEventListener("click", closeDrawer);

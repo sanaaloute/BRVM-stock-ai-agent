@@ -1,4 +1,5 @@
-"""Unified LLM factory. All chat traffic goes through the Afrikia provider."""
+"""Unified LLM factory. Dev traffic goes to Afrikia (flat-cost, self-hosted),
+production to OpenRouter (per-token billing) — see config.LLM_PROVIDER."""
 from __future__ import annotations
 
 import os
@@ -57,8 +58,10 @@ def _env_int(name: str) -> int | None:
 
 
 def get_default_model() -> str:
-    """Default model: LLM_MODEL env override wins, then AFRIKIA_MODEL."""
-    return config.LLM_MODEL or config.AFRIKIA_MODEL
+    """Default model: LLM_MODEL env override wins, then the provider's primary."""
+    if config.LLM_MODEL:
+        return config.LLM_MODEL
+    return config.OPENROUTER_MODEL if config.LLM_PROVIDER == "openrouter" else config.AFRIKIA_MODEL
 
 
 def get_llm(
@@ -116,7 +119,12 @@ def get_agent_llm(
     """Chat client for a named agent, using its AGENT_LLM_PROFILES entry
     (thinking / max_tokens / streaming), overridable via LLM_THINKING_<AGENT>
     and LLM_MAX_TOKENS_<AGENT> env vars. Unknown agents fall back to the
-    global defaults (config.LLM_THINKING / config.LLM_MAX_TOKENS)."""
+    global defaults (config.LLM_THINKING / config.LLM_MAX_TOKENS).
+
+    On OpenRouter, thinking profiles (deep analysis: advisor, portfolio,
+    analytics, prediction, company_details) run on config.SYNTHESIS_MODEL
+    when one is configured — the cheap primary model keeps routing and the
+    tool-driven workers, the strong model only burns on real analysis."""
     profile = AGENT_LLM_PROFILES.get(agent) or {}
     tag = agent.upper()
 
@@ -127,6 +135,14 @@ def get_agent_llm(
     max_tokens = _env_int(f"LLM_MAX_TOKENS_{tag}")
     if max_tokens is None:
         max_tokens = profile.get("max_tokens")
+
+    if (
+        model is None
+        and config.LLM_PROVIDER == "openrouter"
+        and config.SYNTHESIS_MODEL
+        and thinking is True
+    ):
+        model = config.SYNTHESIS_MODEL
 
     return get_llm(
         model=model,
@@ -146,6 +162,21 @@ def _create(
     streaming: bool = False,
     **kwargs: Any,
 ):
+    if config.LLM_PROVIDER == "openrouter":
+        from .provider_openrouter import create_openrouter_llm
+
+        if thinking:
+            # Reasoning is opt-in on OpenRouter (off by default); enable it for
+            # the deep-analysis profiles only. Models without reasoning support
+            # ignore the parameter.
+            extra = dict(kwargs.pop("extra_body", None) or {})
+            extra.setdefault("reasoning", {"enabled": True})
+            kwargs["extra_body"] = extra
+        return create_openrouter_llm(
+            model=model, temperature=temperature,
+            max_tokens=max_tokens, streaming=streaming, **kwargs,
+        )
+
     from .provider_afrikia import create_afrikia_llm
     if not thinking:
         extra = dict(kwargs.pop("extra_body", None) or {})

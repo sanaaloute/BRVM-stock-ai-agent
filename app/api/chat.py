@@ -27,6 +27,8 @@ from app.db import engine as db_engine
 from app.db import migrate as db_migrate
 from app.db import models as db_models
 from app.models.llm import get_default_model
+from app.services import pricing, tiers
+from app.utils import user_db
 from app.utils.user_db import decrement_daily_usage, increment_daily_usage
 
 logger = logging.getLogger(__name__)
@@ -58,17 +60,40 @@ def _needs_footer(result: dict, clarification: bool) -> bool:
     return True
 
 
+def _prod_like_unsecured() -> bool:
+    """API exposed on a non-local bind with a production database but NO shared
+    secret: the worst misconfiguration — /chat would serve anyone, with any
+    identity. Fail closed instead of dev-open. Read live (tests rebind config).
+    """
+    if config.API_SECRET_KEY:
+        return False
+    bind = (config.API_BIND or "").strip().lower()
+    non_local = bind not in ("127.0.0.1", "localhost", "::1")
+    return non_local and bool(config.DATABASE_URL)
+
+
 if not config.API_SECRET_KEY:
-    logger.warning(
-        "API_SECRET_KEY is not set: /chat accepts UNAUTHENTICATED requests. "
-        "Set API_SECRET_KEY in .env before exposing this API."
-    )
+    if _prod_like_unsecured():
+        logger.critical(
+            "API_SECRET_KEY is empty on a non-local bind with DATABASE_URL set: "
+            "/chat endpoints REFUSE all requests (fail-closed). Set API_SECRET_KEY in .env."
+        )
+    else:
+        logger.warning(
+            "API_SECRET_KEY is not set: /chat accepts UNAUTHENTICATED requests. "
+            "Set API_SECRET_KEY in .env before exposing this API."
+        )
 
 
 def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
     """Require the shared secret when API_SECRET_KEY is configured (constant-time compare)."""
     secret = config.API_SECRET_KEY
     if not secret:
+        if _prod_like_unsecured():
+            raise HTTPException(
+                status_code=503,
+                detail="API_SECRET_KEY is required: the API refuses to serve unauthenticated requests on an exposed interface.",
+            )
         return  # dev mode: no key configured
     if not x_api_key or not secrets.compare_digest(x_api_key.strip(), secret):
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
@@ -177,7 +202,7 @@ def _user_friendly_error(exc: Exception) -> str:
     if "recursion" in err_str:
         return "La question est trop complexe. Essayez une question plus simple."
     if "404" in err_str:
-        return "Modèle IA introuvable. Vérifiez AFRIKIA_MODEL dans la configuration."
+        return "Modèle IA introuvable. Vérifiez la configuration du modèle (LLM_MODEL)."
     if "503" in err_str:
         return "Le service IA est occupé ou charge encore le modèle. Attendez quelques secondes et réessayez."
     if "ssl" in err_str or "eof" in err_str or "connect" in err_str:
@@ -325,6 +350,75 @@ def _quota_active(user_key: str) -> bool:
     return config.DAILY_FREE_QUOTA > 0 and user_key not in config.QUOTA_EXEMPT_IDS
 
 
+def _credits_active(req: ChatRequest, user_key: str) -> bool:
+    """True when this request is metered/billed in AI credits (OpenRouter prod).
+
+    Only authenticated users (a principal id) carry a credit balance; thread-
+    only callers are trusted API-key dev clients and stay on the legacy daily
+    request quota. Exempt ids (owner/testers) are unmetered.
+    """
+    return (
+        pricing.credits_enabled()
+        and req.telegram_user_id is not None
+        and user_key not in config.QUOTA_EXEMPT_IDS
+    )
+
+
+def _credits_reject(req: ChatRequest, user_key: str) -> ChatError | None:
+    """AI-credit budget barrier, checked before any LLM work.
+
+    Two stops: the shared daily token ceiling (anti-abuse backstop) and the
+    monthly credit balance (the real commercial cap — there is deliberately
+    no daily request-count limit in credits mode). A metering-backend outage
+    (get_credit_state → None) never blocks the answer path.
+    """
+    if req.telegram_user_id is None:
+        return None  # unmetered (only authenticated users carry a balance)
+    try:
+        state = user_db.get_credit_state(req.telegram_user_id)  # opens/renews the cycle
+    except Exception:
+        state = None
+    if state is None:
+        return None
+    token_budget = tiers.get_tier(state.get("tier")).get("daily_token_budget", 0)
+    if token_budget and user_db.get_today_token_usage(user_key) >= token_budget:
+        logger.info("Daily token budget exhausted: %s (budget %d)", user_key, token_budget)
+        return ChatError(
+            error="⏳ Vous avez atteint la limite journalière d'utilisation. Réessayez demain."
+        )
+    if (state.get("balance") or 0) <= 0:
+        logger.info("AI credits exhausted: %s (tier %s)", user_key, state.get("tier"))
+        return ChatError(
+            error=(
+                "🔋 Vos crédits IA sont épuisés pour cette période. Passez au "
+                "forfait Standard ou Pro pour continuer, ou attendez leur "
+                "renouvellement mensuel."
+            )
+        )
+    return None
+
+
+def _meter_run(req: ChatRequest, user_key: str, result: dict) -> None:
+    """Record one completed run's tokens and debit its AI credits.
+
+    Best-effort: metering must never break the answer path.
+    """
+    if not _credits_active(req, user_key):
+        return
+    try:
+        answer = result.get("_fresh_reply") or result.get("clarification") or ""
+        metered = pricing.meter_run(result.get("_usage"), query=req.query, answer=answer)
+        user_db.record_ai_usage(
+            user_key,
+            req.telegram_user_id,
+            metered["tokens_in"],
+            metered["tokens_out"],
+            metered["credits"],
+        )
+    except Exception:
+        logger.warning("credit metering failed", exc_info=True)
+
+
 def _resolve_user_key(req: ChatRequest) -> str:
     if req.user_id:
         return req.user_id
@@ -420,10 +514,15 @@ def _chat_impl(req: ChatRequest) -> ChatResponse | ChatError:
     counted = False
     try:
         touch_thread_activity(req.thread_id)
-        rejected = _quota_reject(user_key)
+        if _credits_active(req, user_key):
+            # Credits mode (OpenRouter prod): the credit balance is the cap;
+            # the legacy daily request quota does not apply.
+            rejected = _credits_reject(req, user_key)
+        else:
+            rejected = _quota_reject(user_key)
+            counted = _quota_active(user_key)
         if rejected is not None:
             return rejected
-        counted = _quota_active(user_key)
         # One run at a time per conversation thread, inside the semaphore-
         # protected section (concurrent runs would corrupt the checkpoint).
         with _thread_lock(req.thread_id):
@@ -434,6 +533,7 @@ def _chat_impl(req: ChatRequest) -> ChatResponse | ChatError:
                 telegram_user_id=req.telegram_user_id,
                 checkpointer=_get_checkpointer(),
             )
+        _meter_run(req, user_key, result)
         return _build_response_from_result(result)
     except Exception as e:
         if counted:
@@ -472,11 +572,16 @@ def _chat_stream_impl(req: ChatRequest, emit: Callable[[dict], None]) -> None:
     counted = False
     try:
         touch_thread_activity(req.thread_id)
-        rejected = _quota_reject(user_key)
+        if _credits_active(req, user_key):
+            # Credits mode (OpenRouter prod): the credit balance is the cap;
+            # the legacy daily request quota does not apply.
+            rejected = _credits_reject(req, user_key)
+        else:
+            rejected = _quota_reject(user_key)
+            counted = _quota_active(user_key)
         if rejected is not None:
             emit({"type": "error", "error": rejected.error})
             return
-        counted = _quota_active(user_key)
         # One run at a time per conversation thread (see _chat_impl).
         with _thread_lock(req.thread_id):
             for event in run_agent_stream(
@@ -488,7 +593,9 @@ def _chat_stream_impl(req: ChatRequest, emit: Callable[[dict], None]) -> None:
             ):
                 kind = event.get("type")
                 if kind == "final":
-                    resp = _build_response_from_result(event.get("result") or {})
+                    result = event.get("result") or {}
+                    _meter_run(req, user_key, result)
+                    resp = _build_response_from_result(result)
                     if isinstance(resp, ChatError):
                         emit({"type": "error", "error": resp.error})
                     else:
@@ -636,6 +743,7 @@ async def _lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(scheduler.digest_loop()))
     tasks.append(asyncio.create_task(scheduler.timeseries_loop()))
     tasks.append(asyncio.create_task(scheduler.symbol_sections_loop()))
+    tasks.append(asyncio.create_task(scheduler.payment_cleanup_loop()))
     yield
     for task in tasks:
         task.cancel()
@@ -657,8 +765,10 @@ from app.api.mobile_auth import router as mobile_auth_router  # noqa: E402
 from app.api.mobile import router as mobile_router  # noqa: E402
 from app.api.privacy import router as privacy_router  # noqa: E402
 from app.api.admin import router as admin_router  # noqa: E402
+from app.api.payments import router as payments_router  # noqa: E402
 
 app.include_router(mobile_auth_router)
 app.include_router(mobile_router)
 app.include_router(privacy_router)
 app.include_router(admin_router)
+app.include_router(payments_router)

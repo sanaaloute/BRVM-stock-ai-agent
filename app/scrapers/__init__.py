@@ -3,6 +3,7 @@ from .base import BaseScraper
 from .brvm import BRVMScraper
 from .brvm_announcements import fetch_brvm_announcements
 from .richbourse import RichBourseScraper
+from .richbourse_bonds import fetch_and_save_bonds, fetch_bonds
 from .richbourse_dividends import fetch_richbourse_dividends
 from .richbourse_news import fetch_company_news
 from .richbourse_prediction import fetch_richbourse_prediction
@@ -25,6 +26,8 @@ __all__ = [
     "fetch_richbourse_trends_index",
     "fetch_sikafinance_actualites",
     "fetch_sikafinance_communiques",
+    "fetch_and_save_bonds",
+    "fetch_bonds",
     "RichBourseScraper",
     "RichBourseTimeseriesScraper",
     "SikaFinanceScraper",

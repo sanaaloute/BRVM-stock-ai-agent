@@ -50,6 +50,9 @@ def _pin_env():
     config.AUTH_PROVIDER = "mock"
     config.API_SECRET_KEY = ""  # /chat in dev mode; mobile endpoints use JWT only
     config.RATE_LIMIT_PER_MINUTE = 0  # chat rate limit off (we test quota separately)
+    # Quota test asserts the legacy daily request quota: credits off (a local
+    # .env with CREDITS_ENABLED=true must not flip the policy).
+    config.CREDITS_ENABLED = False
     try:
         yield
     finally:
@@ -262,6 +265,45 @@ def test_portfolio_round_trip():
     r = client.delete("/mobile/v1/portfolio/NTLC", headers=h)
     assert r.status_code == 200
     assert client.get("/mobile/v1/portfolio", headers=h).json()["summary"]["positions_count"] == 0
+
+
+def test_palmares_sparkline_history(monkeypatch):
+    """Sparklines: ~1 month of closes attached per symbol on /market/palmares,
+    read from local series only (never triggers a live scrape)."""
+    from datetime import date
+
+    import app.services.market_data as md
+
+    ntlc_rows = [
+        {"date": date(2026, 11, 3), "price": 100.0},
+        {"date": date(2026, 11, 4), "price": 102.0},
+    ]
+    single_row = [{"date": date(2026, 11, 4), "price": 55.0}]
+
+    def fake_load_series(symbol, **kwargs):
+        assert kwargs.get("fetch_if_missing") is False
+        return {"NTLC": ntlc_rows, "ONE": single_row}.get(symbol, [])
+
+    monkeypatch.setattr("app.utils._data.load_series", fake_load_series)
+
+    spark = md.sparklines_map(["NTLC", "ONE", "MISSING", None, "NTLC"])
+    assert spark == {"NTLC": [100.0, 102.0]}
+
+    tokens = _auth("spark@example.com")
+    h = _headers(tokens)
+    md.save_daily_snapshot([{
+        "symbol": "NTLC", "name": "NESTLE", "cours_actuel": 102,
+    }])
+    try:
+        r = client.get("/mobile/v1/market/palmares", headers=h)
+        ntlc = next(s for s in r.json()["stocks"] if s["symbol"] == "NTLC")
+        assert ntlc["history"] == [100.0, 102.0]
+    finally:
+        from sqlalchemy import delete
+        from app.db import engine as db_engine
+        from app.db import models as db_models
+        with db_engine.session_scope() as s:
+            s.execute(delete(db_models.MarketSnapshot))
 
 
 def test_palmares_served_from_local_snapshot():
@@ -661,6 +703,33 @@ def test_symbol_detail_history_periods():
     tokens = _auth("hist@example.com")
     r = client.get("/mobile/v1/market/symbols/NTLC?period=ALL", headers=_headers(tokens))
     assert r.json()["history"] == [{"date": "2026-01-02", "price": 100.0}]
+
+
+# --- Chat thread ownership -----------------------------------------------------
+
+def test_mobile_chat_rejects_foreign_thread():
+    """A user must never run the agent inside someone else's conversation
+    thread (the checkpoint holds the owner's history)."""
+    alice = _auth("thread-alice@example.com")
+    bob = _auth("thread-bob@example.com")
+    bob_thread = f"app:{bob['user']['id']}:conv-1"
+    r = client.post("/mobile/v1/chat", json={"query": "hello", "thread_id": bob_thread}, headers=_headers(alice))
+    assert r.status_code == 404, r.text
+    # Her own prefixed thread works.
+    own_thread = f"app:{alice['user']['id']}:conv-1"
+    r2 = client.post("/mobile/v1/chat", json={"query": "hello", "thread_id": own_thread}, headers=_headers(alice))
+    assert r2.status_code == 200 and "fake reply" in r2.json().get("reply", ""), r2.text
+    # No thread_id → defaults to her own thread.
+    r3 = client.post("/mobile/v1/chat", json={"query": "hello"}, headers=_headers(alice))
+    assert r3.status_code == 200, r3.text
+
+
+def test_mobile_chat_stream_rejects_foreign_thread():
+    alice = _auth("stream-alice@example.com")
+    bob = _auth("stream-bob@example.com")
+    bob_thread = f"app:{bob['user']['id']}"
+    r = client.post("/mobile/v1/chat/stream", json={"query": "hello", "thread_id": bob_thread}, headers=_headers(alice))
+    assert r.status_code == 404, r.text
 
 
 if __name__ == "__main__":

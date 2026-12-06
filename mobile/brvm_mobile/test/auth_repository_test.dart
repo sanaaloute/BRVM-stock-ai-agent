@@ -140,6 +140,29 @@ void main() {
         expect(e.message, contains('Trop de tentatives'));
       }
     });
+
+    test('422 → validation FastAPI traduite, jamais le JSON brut', () async {
+      final adapter = MockAdapter(
+        (options) => jsonResponse(<String, dynamic>{
+          'detail': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'type': 'string_too_short',
+              'loc': <String>['body', 'password'],
+              'msg': 'String should have at least 1 character',
+            },
+          ],
+        }, 422),
+      );
+      final repo = AuthRepository(buildClient(adapter));
+
+      try {
+        await repo.login('trader@brvm.ci', '');
+        fail('devrait lever AuthException');
+      } on AuthException catch (e) {
+        expect(e.message, 'Le mot de passe est requis.');
+        expect(e.message, isNot(contains('string_too_short')));
+      }
+    });
   });
 
   group('AuthRepository.register', () {

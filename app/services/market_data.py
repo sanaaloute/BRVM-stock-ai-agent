@@ -31,9 +31,10 @@ def _today() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def save_daily_snapshot(stocks: list[dict[str, Any]], day: str | None = None) -> int:
+def save_daily_snapshot(stocks: list[dict[str, Any]], day: str | None = None, asset_type: str = "stock") -> int:
     """Persist one palmarès row per symbol for `day` (default today), replacing
-    any existing rows for that day. Returns the number of symbols stored."""
+    any existing rows for that (day, asset_type). Returns the number of symbols
+    stored."""
     if not stocks:
         return 0
     day = day or _today()
@@ -46,6 +47,7 @@ def save_daily_snapshot(stocks: list[dict[str, Any]], day: str | None = None) ->
         rows.append({
             "symbol": symbol,
             "day": day,
+            "asset_type": asset_type,
             "name": s.get("name"),
             "price": s.get("cours_actuel"),
             "prev_price": s.get("cours_veille"),
@@ -55,7 +57,12 @@ def save_daily_snapshot(stocks: list[dict[str, Any]], day: str | None = None) ->
             "capitalisation": s.get("capitalisation"),
         })
     with db_engine.session_scope() as s:
-        s.execute(delete(db_models.MarketSnapshot).where(db_models.MarketSnapshot.day == day))
+        s.execute(
+            delete(db_models.MarketSnapshot).where(
+                db_models.MarketSnapshot.day == day,
+                db_models.MarketSnapshot.asset_type == asset_type,
+            )
+        )
         if rows:
             s.execute(db_models.MarketSnapshot.__table__.insert(), rows)
     return len(rows)
@@ -63,29 +70,50 @@ def save_daily_snapshot(stocks: list[dict[str, Any]], day: str | None = None) ->
 
 def refresh_daily_snapshots() -> int:
     """Scrape the palmarès and store today's snapshot (blocking; run off the
-    event loop). Returns the number of symbols stored."""
+    event loop). Also refreshes the bond registry + obligations snapshot.
+    Returns the number of stock symbols stored."""
     from app.utils._data import fetch_palmares
 
     stocks = fetch_palmares(period="veille", progression="tout", force_refresh=True)
-    return save_daily_snapshot(stocks)
+    stored = save_daily_snapshot(stocks)
+    try:
+        from app.scrapers.richbourse_bonds import RICHBOURSE_BONDS_URL, fetch_bonds
+        from app.utils.brvm_bonds import save_bonds
+
+        bonds = fetch_bonds()
+        if bonds:
+            save_bonds(bonds, source_url=RICHBOURSE_BONDS_URL, source_name="Rich Bourse")
+            save_daily_snapshot(bonds, asset_type="bond")
+    except Exception as e:
+        logger.warning("Bond snapshot refresh failed: %s", e)
+    return stored
 
 
-def get_snapshot(day: str | None = None) -> list[dict[str, Any]]:
-    """Snapshot rows for `day` (default: the most recent day with data)."""
+def get_snapshot(day: str | None = None, asset_type: str = "stock") -> list[dict[str, Any]]:
+    """Snapshot rows for `day` (default: the most recent day with data for this
+    asset type)."""
     db_migrate.ensure_schema()
     with db_engine.session_scope() as s:
         if day is None:
-            day = s.execute(select(db_models.MarketSnapshot.day).order_by(db_models.MarketSnapshot.day.desc())).scalars().first()
+            day = s.execute(
+                select(db_models.MarketSnapshot.day)
+                .where(db_models.MarketSnapshot.asset_type == asset_type)
+                .order_by(db_models.MarketSnapshot.day.desc())
+            ).scalars().first()
         if day is None:
             return []
         rows = s.execute(
-            select(db_models.MarketSnapshot).where(db_models.MarketSnapshot.day == day)
+            select(db_models.MarketSnapshot).where(
+                db_models.MarketSnapshot.day == day,
+                db_models.MarketSnapshot.asset_type == asset_type,
+            )
         ).scalars().all()
     out = []
     for r in rows:
         out.append({
             "symbol": r.symbol,
             "name": r.name,
+            "asset_type": r.asset_type,
             "cours_actuel": r.price,
             "cours_veille": r.prev_price,
             "variation_pct": r.variation_pct,
@@ -136,6 +164,105 @@ def palmares_for_api() -> list[dict[str, Any]]:
         except Exception as e:
             logger.warning("Could not persist snapshot: %s", e)
     return _with_names(stocks)
+
+
+def sparklines_map(symbols: list[Any]) -> dict[str, list[float]]:
+    """Mini-evolutions (~1 month of closes) per symbol for the market cards.
+
+    Reads only the local timeseries files (fetch_if_missing=False): the daily
+    refresh job keeps them current, so this endpoint never triggers a live
+    scrape per symbol. Symbols with fewer than 2 closes are omitted."""
+    from datetime import date, timedelta
+
+    from app.utils._data import load_series
+
+    start = date.today() - timedelta(days=35)
+    out: dict[str, list[float]] = {}
+    for raw in symbols:
+        sym = (raw or "").strip().upper()
+        if not sym or sym in out:
+            continue
+        try:
+            rows = load_series(sym, start_date=start, fetch_if_missing=False)
+        except Exception:  # noqa: BLE001 - per-symbol graceful degradation
+            continue
+        closes = [r["price"] for r in rows if r.get("price")]
+        if len(closes) >= 2:
+            out[sym] = closes
+    return out
+
+
+# Live bond rescrape is expensive (two slow sources when down): after one
+# attempt, serve registry/snapshot data for 30 min before retrying live.
+_BONDS_LIVE_TTL = 1800.0
+_bonds_live_state: dict[str, Any] = {"at": 0.0}
+
+
+def bonds_for_api() -> list[dict[str, Any]]:
+    """Obligations (bonds) rows for the mobile API: daily snapshot enriched
+    with the registry metadata (coupon, maturity, issuer); live scrape fallback
+    on first use, which also seeds the registry."""
+    from app.utils.brvm_bonds import get_bond_metadata
+
+    rows = get_snapshot(asset_type="bond")
+    metadata = get_bond_metadata()
+    if not rows:
+        import time
+
+        if time.monotonic() - _bonds_live_state["at"] >= _BONDS_LIVE_TTL:
+            _bonds_live_state["at"] = time.monotonic()
+            from app.scrapers.richbourse_bonds import RICHBOURSE_BONDS_URL, fetch_bonds
+            from app.utils.brvm_bonds import save_bonds
+
+            try:
+                bonds = fetch_bonds()
+                if bonds:
+                    save_bonds(bonds, source_url=RICHBOURSE_BONDS_URL, source_name="Rich Bourse")
+                    save_daily_snapshot(bonds, asset_type="bond")
+                    rows = bonds
+                    metadata = get_bond_metadata()
+            except Exception as e:
+                logger.warning("Could not refresh bonds live: %s", e)
+    if not rows:
+        # Registry fallback: known obligations without quotes (first use, or
+        # the live source is down) — the tab still lists the registry.
+        rows = [dict(meta) for meta in metadata.values()]
+    out = []
+    for row in rows:
+        symbol = (row.get("symbol") or "").strip().upper()
+        meta = metadata.get(symbol) or {}
+        out.append({
+            "symbol": symbol,
+            "name": row.get("name") or meta.get("name"),
+            "issuer": meta.get("issuer") or row.get("issuer"),
+            "category": meta.get("category") or row.get("category"),
+            "coupon_rate": meta.get("coupon_rate") if meta.get("coupon_rate") is not None else row.get("coupon_rate"),
+            "maturity": meta.get("maturity") or row.get("maturity"),
+            "nominal": meta.get("nominal") if meta.get("nominal") is not None else row.get("nominal"),
+            "cours_actuel": row.get("cours_actuel"),
+            "cours_veille": row.get("cours_veille"),
+            "variation_pct": row.get("variation_pct"),
+            "day": row.get("day"),
+        })
+    return out
+
+
+def bond_detail_for_api(symbol: str) -> dict[str, Any] | None:
+    """One obligation: registry metadata + latest quote. None if unknown."""
+    from app.utils.brvm_bonds import get_bond_metadata
+
+    sym = (symbol or "").strip().upper()
+    meta = (get_bond_metadata().get(sym) or {}).copy()
+    quote = next(
+        (row for row in bonds_for_api() if row.get("symbol") == sym),
+        None,
+    )
+    if not meta and quote is None:
+        return None
+    if quote:
+        meta.update({k: v for k, v in quote.items() if v is not None})
+    meta.setdefault("symbol", sym)
+    return meta
 
 
 # --- Scheduler hook -----------------------------------------------------------

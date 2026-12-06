@@ -126,6 +126,11 @@ def _seed_all(user: dict) -> list[str]:
             telegram_id=pid, import_id=imp.id, sgi="SGI Test",
             symbol="NTLC", amount=1500.0, payment_date="2026-02-01",
         ))
+        # Subscription purchase row (payments FK users.telegram_id).
+        s.add(models.Payment(
+            id=f"pay-{uid}", principal_id=pid, reference=f"brvm-test-{uid}",
+            tier_target="pro", amount_xof=4000,
+        ))
     return thread_ids
 
 
@@ -146,6 +151,7 @@ def _counts(user: dict) -> dict[str, int]:
             "portfolio": n(models.Portfolio, models.Portfolio.telegram_id == pid),
             "portfolio_imports": n(models.PortfolioImport, models.PortfolioImport.telegram_id == pid),
             "portfolio_dividends": n(models.PortfolioDividend, models.PortfolioDividend.telegram_id == pid),
+            "payments": n(models.Payment, models.Payment.principal_id == pid),
             "tracking": n(models.Tracking, models.Tracking.telegram_id == pid),
             "target_alerts": n(models.TargetAlert, models.TargetAlert.telegram_id == pid),
             "digest_subscriptions": n(models.DigestSubscription, models.DigestSubscription.telegram_id == pid),

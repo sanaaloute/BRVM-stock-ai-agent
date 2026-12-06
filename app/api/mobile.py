@@ -7,8 +7,12 @@ release metadata (latest version + changelog) for the app's update prompt.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
+import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
@@ -17,8 +21,11 @@ from pydantic import BaseModel, Field
 
 import config
 from app.api.mobile_auth import require_app_user
-from app.services import auth_service, company_profile, sgi_import
+from app.models.metering import UsageCollector
+from app.services import auth_service, company_profile, pricing, sgi_import
 from app.utils import user_db
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/mobile/v1", tags=["mobile"])
 
@@ -49,10 +56,34 @@ def mobile_app_version() -> dict[str, Any]:
 
 @router.get("/market/palmares")
 def market_palmares(user: dict = Depends(require_app_user)) -> dict[str, Any]:
-    from app.services.market_data import palmares_for_api
+    from app.services.market_data import palmares_for_api, sparklines_map
 
     stocks = palmares_for_api()
+    sparklines = sparklines_map([s.get("symbol") for s in stocks])
+    for stock in stocks:
+        history = sparklines.get((stock.get("symbol") or "").strip().upper())
+        if history:
+            stock["history"] = history
     return {"stocks": stocks}
+
+
+@router.get("/market/bonds")
+def market_bonds(user: dict = Depends(require_app_user)) -> dict[str, Any]:
+    """Obligations (bonds) listed on the BRVM bond market: registry metadata
+    (coupon, échéance) + latest quote from the daily snapshot."""
+    from app.services.market_data import bonds_for_api
+
+    return {"bonds": bonds_for_api()}
+
+
+@router.get("/market/bonds/{symbol}")
+def market_bond_detail(symbol: str, user: dict = Depends(require_app_user)) -> dict[str, Any]:
+    from app.services.market_data import bond_detail_for_api
+
+    data = bond_detail_for_api(symbol)
+    if not data:
+        raise HTTPException(status_code=404, detail=f"{symbol.strip().upper()} n'est pas une obligation BRVM connue.")
+    return {"bond": data}
 
 
 @router.get("/market/predictions")
@@ -114,7 +145,7 @@ def market_prediction_detail(symbol: str, user: dict = Depends(require_app_user)
 @router.get("/market/quotes/{symbol}")
 def market_quote(symbol: str, user: dict = Depends(require_app_user)) -> dict[str, Any]:
     sym = symbol.strip().upper()
-    if sym not in user_db.get_valid_symbols():
+    if sym not in user_db.get_valid_symbols_all():
         raise HTTPException(status_code=404, detail=f"{sym} n'est pas un symbole BRVM coté.")
     return {"symbol": sym, "price": user_db.current_price(sym)}
 
@@ -202,7 +233,7 @@ def _tavily_site_news(limit: int = 20) -> dict[str, Any]:
 
     out: dict[str, Any] = {"source": "search", "url": "", "items": [], "error": None}
     if not config.TAVILY_API_KEY:
-        out["error"] = "search unavailable"
+        out["error"] = "Actualités indisponibles pour le moment."
         return out
     try:
         from tavily import TavilyClient
@@ -232,8 +263,11 @@ def _tavily_site_news(limit: int = 20) -> dict[str, Any]:
             })
         if not out["items"]:
             out["error"] = "search returned no items"
-    except Exception as e:
-        out["error"] = str(e)[:200]
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("News search failed")
+        out["error"] = "Actualités indisponibles pour le moment."
     return out
 
 
@@ -314,11 +348,15 @@ def _load_history(symbol: str, period: str) -> list[dict[str, Any]]:
 
 
 def _safe_section(fn, *args, **kwargs) -> dict[str, Any]:
-    """Run one detail-section fetch; failures degrade to {error} instead of 500."""
+    """Run one detail-section fetch; failures degrade to {error} instead of 500.
+    The error is an opaque code: internals never leak into the API payload."""
     try:
         return fn(*args, **kwargs) or {}
-    except Exception as e:  # noqa: BLE001 - section-level graceful degradation
-        return {"error": str(e)[:200]}
+    except Exception:  # noqa: BLE001 - section-level graceful degradation
+        import logging
+
+        logging.getLogger(__name__).exception("Section fetch failed")
+        return {"error": "section_unavailable"}
 
 
 @router.get("/market/symbols/{symbol}")
@@ -376,7 +414,7 @@ def _latest_score(symbol: str) -> dict[str, Any]:
 # --- Portfolio ----------------------------------------------------------------
 
 class HoldingBody(BaseModel):
-    symbol: str = Field(min_length=1, max_length=12)
+    symbol: str = Field(min_length=1, max_length=20)
     buy_price: float = Field(gt=0)
     buy_date: str = Field(min_length=8, max_length=10)  # AAAA-MM-JJ
     quantity: float = Field(default=1.0, gt=0)
@@ -422,7 +460,7 @@ def portfolio_add(body: HoldingBody, user: dict = Depends(require_app_user)) -> 
 
 
 class DividendBody(BaseModel):
-    symbol: str = Field(min_length=1, max_length=12)
+    symbol: str = Field(min_length=1, max_length=20)
     amount: float = Field(gt=0)
     payment_date: str = Field(min_length=8, max_length=10)
     sgi: str | None = None
@@ -480,15 +518,109 @@ def _import_http_error(exc: sgi_import.DocumentError) -> HTTPException:
     return HTTPException(status_code=status, detail=exc.message)
 
 
+# --- SGI import: per-user daily cap + credit metering -------------------------
+# Each parse fans out to several LLM calls (chunked extraction) — it is billed
+# like any chat run when credits are enabled, and capped per user per day as a
+# cost backstop (in-memory, per-process; resets on restart).
+
+_IMPORT_WINDOW_SEC = 86400.0
+_import_hits: dict[str, list[float]] = {}
+_import_lock = threading.Lock()
+
+
+def _import_rate_limited(key: str) -> bool:
+    """True when `key` parsed more documents than SGI_IMPORT_DAILY_LIMIT today."""
+    limit = config.SGI_IMPORT_DAILY_LIMIT
+    if limit <= 0:
+        return False
+    now = time.monotonic()
+    with _import_lock:
+        hits = [t for t in _import_hits.get(key, []) if now - t < _IMPORT_WINDOW_SEC]
+        if len(hits) >= limit:
+            _import_hits[key] = hits
+            return True
+        hits.append(now)
+        _import_hits[key] = hits
+        if len(_import_hits) > 10_000:  # keep the dict bounded
+            _import_hits.clear()
+    return False
+
+
+def _import_budget_gate(user: dict[str, Any]) -> None:
+    """Imports run metered LLM work: same credit barrier as chat (HTTP 402).
+
+    A metering-backend outage (state None) never blocks the feature.
+    """
+    if not pricing.credits_enabled() or user_key(user) in config.QUOTA_EXEMPT_IDS:
+        return
+    try:
+        state = user_db.get_credit_state(_principal(user))
+    except Exception:
+        state = None
+    if state is not None and (state.get("balance") or 0) <= 0:
+        raise HTTPException(
+            status_code=402,
+            detail=(
+                "Vos crédits IA sont épuisés pour cette période. Passez au "
+                "forfait Standard ou Pro pour continuer, ou attendez leur "
+                "renouvellement mensuel."
+            ),
+        )
+
+
+def _meter_import(user: dict[str, Any], collector: UsageCollector, text_chars: int) -> None:
+    """Debit the AI credits of one import parse. Best-effort, never raises."""
+    if not pricing.credits_enabled():
+        return
+    key = user_key(user)
+    if key in config.QUOTA_EXEMPT_IDS:
+        return
+    try:
+        metered = pricing.meter_import(collector.snapshot(), text_chars)
+        user_db.record_ai_usage(
+            key,
+            _principal(user),
+            metered["tokens_in"],
+            metered["tokens_out"],
+            metered["credits"],
+        )
+    except Exception:
+        logger.warning("import metering failed", exc_info=True)
+
+
 @router.post("/portfolio/import/parse")
 async def portfolio_import_parse(
     file: UploadFile = File(...),
     user: dict = Depends(require_app_user),
 ) -> dict[str, Any]:
+    _import_budget_gate(user)
+    if _import_rate_limited(user_key(user)):
+        raise HTTPException(
+            status_code=429,
+            detail=f"Limite atteinte : {config.SGI_IMPORT_DAILY_LIMIT} imports de documents par jour. Réessayez demain.",
+        )
+    collector = UsageCollector()
+    text_chars = 0
     try:
         content = await file.read(sgi_import.MAX_DOCUMENT_BYTES + 1)
-        text, truncated = sgi_import.extract_document_text(file.filename or "", content)
-        transactions, warnings = sgi_import.extract_transactions(text)
+        try:
+            # Both steps block (parser CPU, then LLM calls): run them off the
+            # event loop, with a hard wall-clock budget on the parse step.
+            text, truncated = await asyncio.wait_for(
+                asyncio.to_thread(
+                    sgi_import.extract_document_text, file.filename or "", content
+                ),
+                timeout=sgi_import.PARSE_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(
+                status_code=422,
+                detail="Document trop complexe à analyser (délai dépassé).",
+            )
+        text_chars = len(text)
+        transactions, warnings = await asyncio.to_thread(
+            sgi_import.extract_transactions, text, usage_collector=collector
+        )
         if truncated:
             warnings.insert(0, "Le texte du document a été tronqué pour rester dans la limite de traitement.")
         return {
@@ -500,6 +632,7 @@ async def portfolio_import_parse(
         raise _import_http_error(exc) from exc
     finally:
         await file.close()
+        _meter_import(user, collector, text_chars)
 
 
 @router.post("/portfolio/import/confirm")
@@ -520,8 +653,12 @@ def portfolio_import_confirm(
         _principal(user), body.content_hash, transactions
     )
     if not result.get("ok"):
-        status = 409 if result.get("error") == "already_imported" else 400
-        raise HTTPException(status_code=status, detail=result.get("error"))
+        if result.get("error") == "already_imported":
+            raise HTTPException(
+                status_code=409,
+                detail="Ce document a déjà été importé dans votre portefeuille.",
+            )
+        raise HTTPException(status_code=400, detail=result.get("error"))
     return result
 
 
@@ -563,7 +700,7 @@ def portfolio_delete(symbol: str, user: dict = Depends(require_app_user)) -> dic
 # --- Watchlist ----------------------------------------------------------------
 
 class SymbolBody(BaseModel):
-    symbol: str = Field(min_length=1, max_length=12)
+    symbol: str = Field(min_length=1, max_length=20)
 
 
 @router.get("/watchlist")
@@ -593,7 +730,7 @@ def watchlist_delete(symbol: str, user: dict = Depends(require_app_user)) -> dic
 # --- Price alerts -------------------------------------------------------------
 
 class AlertBody(BaseModel):
-    symbol: str = Field(min_length=1, max_length=12)
+    symbol: str = Field(min_length=1, max_length=20)
     target_price: float = Field(gt=0)
     direction: str = Field(default="above", pattern="^(above|below)$")
 
@@ -664,10 +801,38 @@ def digest_put(body: DigestBody, user: dict = Depends(require_app_user)) -> dict
 
 # --- Quota ---------------------------------------------------------------------
 
+def _billing_payload(user: dict[str, Any]) -> dict[str, Any]:
+    """Tier + AI-credit state for API payloads (disabled in dev/Afrikia mode).
+
+    get_credit_state lazily opens/renews the user's 30-day cycle; a DB outage
+    yields None and the client just sees an unknown balance — never an error.
+    """
+    if not pricing.credits_enabled():
+        return {"credits": {"enabled": False}}
+    try:
+        state = user_db.get_credit_state(_principal(user))
+    except Exception:
+        state = None
+    return {
+        "tier": (state or {}).get("tier", "free"),
+        "credits": {
+            "enabled": True,
+            "balance": (state or {}).get("balance"),
+            "monthly_credits": (state or {}).get("monthly_credits"),
+            "reset_at": (state or {}).get("reset_at", ""),
+        },
+    }
+
+
 @router.get("/quota")
 def quota_get(user: dict = Depends(require_app_user)) -> dict[str, Any]:
-    used = user_db.get_daily_usage(user_key(user))
-    return {"used": used, "limit": config.DAILY_FREE_QUOTA, "exempt": user_key(user) in config.QUOTA_EXEMPT_IDS}
+    key = user_key(user)
+    return {
+        "used": user_db.get_daily_usage(key),
+        "limit": config.DAILY_FREE_QUOTA,
+        "exempt": key in config.QUOTA_EXEMPT_IDS,
+        **_billing_payload(user),
+    }
 
 
 def _me_payload(fresh: dict[str, Any]) -> dict[str, Any]:
@@ -807,6 +972,11 @@ async def mobile_chat(body: MobileChatBody, user: dict = Depends(require_app_use
     from app.api.chat import ChatRequest, run_chat
 
     thread_id = body.thread_id or f"app:{user['id']}"
+    if not _owns_thread(user, thread_id):
+        # Same rule as the conversations endpoints: the thread's checkpoint
+        # holds the owner's history — never let it load (or be written) under
+        # someone else's identity.
+        raise HTTPException(status_code=404, detail="Conversation introuvable.")
     result = await run_chat(ChatRequest(
         query=body.query,
         thread_id=thread_id,
@@ -816,6 +986,7 @@ async def mobile_chat(body: MobileChatBody, user: dict = Depends(require_app_use
     payload = result.model_dump()
     if not getattr(result, "error", None):
         payload["quota_remaining"] = max(0, config.DAILY_FREE_QUOTA - user_db.get_daily_usage(user_key(user)))
+        payload.update(_billing_payload(user))
         payload["thread_id"] = thread_id
     return payload
 
@@ -829,11 +1000,15 @@ async def mobile_chat_stream(body: MobileChatBody, user: dict = Depends(require_
     from app.api.chat import ChatRequest, _sse_format, _SSE_HEADERS, stream_chat_events
 
     thread_id = body.thread_id or f"app:{user['id']}"
+    if not _owns_thread(user, thread_id):
+        # See mobile_chat: a foreign thread must never load into the agent.
+        raise HTTPException(status_code=404, detail="Conversation introuvable.")
 
     def add_mobile_extras(payload: dict) -> None:
         payload["quota_remaining"] = max(
             0, config.DAILY_FREE_QUOTA - user_db.get_daily_usage(user_key(user))
         )
+        payload.update(_billing_payload(user))
         payload["thread_id"] = thread_id
 
     req = ChatRequest(

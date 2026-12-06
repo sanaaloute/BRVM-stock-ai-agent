@@ -109,6 +109,22 @@ def test_dev_mode_when_no_key():
     config.API_SECRET_KEY = SECRET  # restore
 
 
+def test_prod_like_unsecured_fails_closed():
+    """Empty API_SECRET_KEY on a non-local bind with a production DB: refuse
+    rather than silently serve anyone with any identity."""
+    config.API_SECRET_KEY = ""
+    config.API_BIND = "0.0.0.0"
+    config.DATABASE_URL = "postgresql://fake-prod-db"
+    r = _post(key=None, user=5001)
+    assert r.status_code == 503, f"expected 503, got {r.status_code}"
+    # Dev-like configs stay open (local bind, or no production DB).
+    config.API_BIND = "127.0.0.1"
+    config.DATABASE_URL = ""
+    r2 = _post(key=None, user=5001)
+    assert r2.status_code == 200
+    config.API_SECRET_KEY = SECRET  # restore
+
+
 # --- HTTPS enforcement (X-Forwarded-Proto from the tunnel ingress) -------------
 
 def test_http_forwarded_request_redirects_to_https():

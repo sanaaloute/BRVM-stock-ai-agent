@@ -71,17 +71,7 @@ class SettingsScreen extends ConsumerWidget {
                 onRetry: () => ref.invalidate(quotaProvider),
               ),
             ),
-            data: (q) => Card(
-              child: ListTile(
-                leading: const Icon(Icons.speed_outlined),
-                title: const Text('Quota du chat IA'),
-                subtitle: Text(
-                  q.exempt
-                      ? 'Illimité (compte exempté)'
-                      : '${q.used ?? '—'} / ${q.limit ?? '—'} requêtes utilisées',
-                ),
-              ),
-            ),
+            data: (q) => _UsageCard(quota: q),
           ),
           const SizedBox(height: 16),
           Text('Contact', style: Theme.of(context).textTheme.titleMedium),
@@ -831,6 +821,55 @@ class _PortfolioOverviewBody extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// Carte « Abonnement & utilisation » : en production (crédits IA activés)
+/// affiche le solde et ouvre l'écran d'abonnement ; en dev, le quota
+/// journalier legacy.
+class _UsageCard extends StatelessWidget {
+  const _UsageCard({required this.quota});
+
+  final Quota quota;
+
+  static const _tierLabels = <String, String>{
+    'free': 'Gratuit',
+    'standard': 'Standard',
+    'pro': 'Pro',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    if (quota.creditsEnabled) {
+      final balance = quota.creditsBalance;
+      final monthly = quota.monthlyCredits;
+      final tierLabel = _tierLabels[quota.tier] ?? 'Gratuit';
+      return Card(
+        child: ListTile(
+          leading: const Icon(Icons.workspace_premium_outlined),
+          title: const Text('Abonnement & crédits IA'),
+          subtitle: Text(
+            balance == null || monthly == null
+                ? 'Forfait $tierLabel'
+                : '$tierLabel — ${balance.toStringAsFixed(1)} / ${monthly.toStringAsFixed(0)} crédits restants',
+          ),
+          trailing: Icon(Icons.chevron_right, color: colors.muted),
+          onTap: () => context.push('/moi/abonnement'),
+        ),
+      );
+    }
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.speed_outlined),
+        title: const Text('Quota du chat IA'),
+        subtitle: Text(
+          quota.exempt
+              ? 'Illimité (compte exempté)'
+              : '${quota.used ?? '—'} / ${quota.limit ?? '—'} requêtes utilisées',
+        ),
+      ),
     );
   }
 }
