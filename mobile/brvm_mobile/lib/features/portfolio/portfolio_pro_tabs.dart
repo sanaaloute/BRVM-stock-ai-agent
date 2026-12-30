@@ -648,7 +648,7 @@ class _BilansCard extends StatelessWidget {
                     context,
                     title: 'Bilans mensuels',
                     body:
-                        'Chaque bilan valorise vos positions aux derniers cours locaux connus (prix de revient à défaut), y compris les titres vendus depuis. Si vous enregistrez des dépôts/retraits, la performance porte sur le patrimoine total (titres + trésorerie) hors dépôts et retraits. Sinon, les achats et ventes de titres sont neutralisés comme flux de capital et les dividendes perçus s’ajoutent au gain. Le pourcentage est pondéré par les dates des flux (méthode de Dietz modifié).',
+                        'Chaque bilan valorise vos titres en portefeuille aux derniers cours locaux connus (prix de revient à défaut), y compris les titres vendus depuis. La variation du mois est la performance pure des positions : les achats et ventes de titres ainsi que les dépôts et retraits de capital sont neutralisés comme flux externes, et les dividendes perçus s’ajoutent au gain. Le pourcentage tient compte des dates des opérations (méthode de Dietz modifié).',
                   ),
                 ),
               ],

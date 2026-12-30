@@ -265,8 +265,9 @@ def test_monthly_bilans_exclude_capital_flows_and_keep_sold_lots(env, monkeypatc
 
     rows_b = [r for r in ppro.compute_monthly_bilans(pid_b, "Principal", months=4) if r["month"] in (m0_key, m1_key, m2_key)]
     assert [r["month"] for r in rows_b] == [m0_key, m1_key, m2_key]
-    assert all(r["basis"] == "wealth" for r in rows_b)
+    assert all(r["basis"] == "securities" for r in rows_b)
     assert [r["change_fcfa"] for r in rows_b] == [0.0, 13000.0, 20000.0], rows_b
+    assert rows_b[2]["net_deposits_fcfa"] == 0.0 and rows_a[0]["change_fcfa"] == rows_b[0]["change_fcfa"]
 
 
 def test_owner_isolation_via_api(env):

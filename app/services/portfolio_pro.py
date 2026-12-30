@@ -1263,13 +1263,13 @@ def build_portfolio_overview(
 
 
 def compute_monthly_bilans(principal_id: int, account: str | None = None, months: int = 12) -> list[dict[str, Any]]:
-    """Monthly statements at local closing prices, adjusted for external flows (Modified Dietz).
+    """Monthly securities statements at local closing prices, flow-adjusted (Modified Dietz).
 
     Reconstructs historical holdings from ledger buys/sells (so lots later sold still count in prior
     months, and buys never count as gains) plus open manual/legacy lots lacking a buy ledger row.
-    When cash deposits/withdrawals exist, tracks total wealth (positions + cash balance) with
-    deposits/withdrawals as external flows; otherwise tracks securities value with net purchases as
-    external flows and dividends received included in income.
+    Net purchases/sales of securities are external capital flows; dividends received count as income;
+    cash deposits/withdrawals are excluded (they sit outside the securities sleeve and are not always
+    complete enough to infer a reliable cash balance).
     """
     from app.utils._data import load_price_on_or_before
 
@@ -1342,7 +1342,6 @@ def compute_monthly_bilans(principal_id: int, account: str | None = None, months
         return []
 
     today = date.today()
-    has_cash_flows = any(abs(a) > 1e-9 for _, a in cash_ext)
     pos_events.sort(key=lambda e: e[0])
 
     month_ends: list[date] = []
@@ -1387,13 +1386,6 @@ def compute_monthly_bilans(principal_id: int, account: str | None = None, months
             count += 1
         return total, count
 
-    def cash_at(d: date) -> float:
-        d_iso = min(d, today).isoformat()
-        c = sum(a for dt, a in cash_ext if dt <= d_iso)
-        c += sum(a for dt, a in div_by_date if dt <= d_iso)
-        c += sum(cd for ed, _, _, cd, _ in pos_events if ed <= d_iso)
-        return c
-
     out: list[dict[str, Any]] = []
     for me in month_ends:
         month_start = me.replace(day=1)
@@ -1404,28 +1396,19 @@ def compute_monthly_bilans(principal_id: int, account: str | None = None, months
         if not any(ed <= end_iso for ed, *_ in pos_events):
             continue
         start_d = month_start - timedelta(days=1)
-        start_pos, _ = pos_value_at(start_d)
-        end_pos, n_pos = pos_value_at(end_d)
+        start_val, _ = pos_value_at(start_d)
+        end_val, n_pos = pos_value_at(end_d)
         m_start_iso = month_start.isoformat()
         div_sum = sum(a for dt, a in div_by_date if m_start_iso <= dt <= end_iso)
         net_dep = sum(a for dt, a in cash_ext if m_start_iso <= dt <= end_iso)
 
-        if has_cash_flows:
-            start_val = start_pos + cash_at(start_d)
-            end_val = end_pos + cash_at(end_d)
-            flows = [(date.fromisoformat(dt), a) for dt, a in cash_ext if m_start_iso <= dt <= end_iso]
-            net_flow = net_dep
-            change = end_val - start_val - net_flow
-        else:
-            start_val = start_pos
-            end_val = end_pos
-            flows = [
-                (date.fromisoformat(ed), -cd)
-                for ed, _, _, cd, _ in pos_events
-                if m_start_iso <= ed <= end_iso
-            ]
-            net_flow = sum(a for _, a in flows)
-            change = end_val - start_val - net_flow + div_sum
+        flows = [
+            (date.fromisoformat(ed), -cd)
+            for ed, _, _, cd, _ in pos_events
+            if m_start_iso <= ed <= end_iso
+        ]
+        net_flow = sum(a for _, a in flows)
+        change = end_val - start_val - net_flow + div_sum
 
         period_days = max(1, (end_d - month_start).days + 1)
         denom = start_val + sum(a * ((period_days - (fd - month_start).days) / period_days) for fd, a in flows)
@@ -1435,7 +1418,7 @@ def compute_monthly_bilans(principal_id: int, account: str | None = None, months
             "month": me.strftime("%Y-%m"),
             "label": label,
             "period_type": "month",
-            "basis": "wealth" if has_cash_flows else "securities",
+            "basis": "securities",
             "start_value_fcfa": round(start_val, 2),
             "end_value_fcfa": round(end_val, 2),
             "change_fcfa": round(change, 2),
