@@ -212,6 +212,63 @@ def test_cash_flows_xirr_and_transaction_deletion_rules(env):
     assert ov2["summary"]["deposits_fcfa"] == 0.0
 
 
+def test_monthly_bilans_exclude_capital_flows_and_keep_sold_lots(env, monkeypatch):
+    import app.utils._data as data_mod
+
+    client, headers, user_a, ppro, _, auth_service = env
+    pid_a = user_a["principal_id"]
+    today = date.today()
+    m2 = date(today.year, today.month, 1)
+    m1 = (m2 - timedelta(days=1)).replace(day=1)
+    m0 = (m1 - timedelta(days=1)).replace(day=1)
+    m0_key, m1_key, m2_key = (d.strftime("%Y-%m") for d in (m0, m1, m2))
+    d_buy0 = (m0 + timedelta(days=5)).isoformat()
+    d_buy1 = (m1 + timedelta(days=4)).isoformat()
+
+    def fake_price(sym, d, lookback_days=10, fetch_if_missing=False):
+        if d < m1:
+            return {"price": 10000.0}
+        if d < m2:
+            return {"price": 11000.0}
+        return {"price": 12000.0}
+
+    monkeypatch.setattr(data_mod, "load_price_on_or_before", fake_price)
+
+    def post_tx(h, body):
+        r = client.post("/mobile/v1/portfolio/transactions", json=body, headers=h)
+        assert r.status_code == 200, r.text
+
+    # Scenario A: securities-only ledger (no cash deposit/withdrawal rows)
+    post_tx(headers, {"side": "buy", "symbol": "NTLC", "quantity": 10, "price": 10000, "tx_date": d_buy0})
+    post_tx(headers, {"side": "buy", "symbol": "NTLC", "quantity": 10, "price": 11000, "tx_date": d_buy1})
+    post_tx(headers, {"side": "sell", "symbol": "NTLC", "quantity": 8, "price": 12000, "tx_date": m2.isoformat()})
+    post_tx(headers, {"side": "dividend", "symbol": "NTLC", "amount": 3000, "tx_date": d_buy1})
+
+    rows_a = [r for r in ppro.compute_monthly_bilans(pid_a, "Principal", months=4) if r["month"] in (m0_key, m1_key, m2_key)]
+    assert [r["month"] for r in rows_a] == [m0_key, m1_key, m2_key]
+    assert all(r["basis"] == "securities" for r in rows_a)
+    assert [r["change_fcfa"] for r in rows_a] == [0.0, 13000.0, 20000.0], rows_a
+    assert rows_a[1]["end_value_fcfa"] == 220000.0  # includes the 8 shares sold later in m2
+
+    # Scenario B: same trades funded by deposits -> wealth basis gives identical gains
+    ub = auth_service.get_or_create_app_user(email="cash-bilans@example.com")
+    tok_b = auth_service.issue_tokens(ub)
+    headers_b = {"Authorization": f"Bearer {tok_b['access_token']}"}
+    pid_b = ub["principal_id"] if isinstance(ub, dict) else ub.principal_id
+
+    post_tx(headers_b, {"side": "deposit", "amount": 300000, "tx_date": d_buy0})
+    post_tx(headers_b, {"side": "buy", "symbol": "NTLC", "quantity": 10, "price": 10000, "tx_date": d_buy0})
+    post_tx(headers_b, {"side": "deposit", "amount": 100000, "tx_date": d_buy1})
+    post_tx(headers_b, {"side": "buy", "symbol": "NTLC", "quantity": 10, "price": 11000, "tx_date": d_buy1})
+    post_tx(headers_b, {"side": "sell", "symbol": "NTLC", "quantity": 8, "price": 12000, "tx_date": m2.isoformat()})
+    post_tx(headers_b, {"side": "dividend", "symbol": "NTLC", "amount": 3000, "tx_date": d_buy1})
+
+    rows_b = [r for r in ppro.compute_monthly_bilans(pid_b, "Principal", months=4) if r["month"] in (m0_key, m1_key, m2_key)]
+    assert [r["month"] for r in rows_b] == [m0_key, m1_key, m2_key]
+    assert all(r["basis"] == "wealth" for r in rows_b)
+    assert [r["change_fcfa"] for r in rows_b] == [0.0, 13000.0, 20000.0], rows_b
+
+
 def test_owner_isolation_via_api(env):
     client, headers_a, user_a, ppro, _, auth_service = env
     user_b = auth_service.get_or_create_app_user(email="other-pro@example.com")

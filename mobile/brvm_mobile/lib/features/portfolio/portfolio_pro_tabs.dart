@@ -540,6 +540,37 @@ class _PortfolioHeatmapCard extends StatelessWidget {
   final List<Position> positions;
   final bool hidden;
 
+  static List<HeatmapTileData> _symbolTiles(
+    List<Position> positions,
+    ColorScheme colors,
+  ) {
+    final grouped = <String, List<Position>>{};
+    for (final p in positions) {
+      grouped.putIfAbsent(p.symbol, () => <Position>[]).add(p);
+    }
+    final tiles = <HeatmapTileData>[];
+    for (final entry in grouped.entries) {
+      var value = 0.0;
+      var cost = 0.0;
+      for (final p in entry.value) {
+        value += (p.currentValueFcfa ?? p.totalCost ?? 0).toDouble();
+        cost += (p.totalCost ?? 0).toDouble();
+      }
+      final plPct = cost > 0 ? (value - cost) / cost * 100.0 : null;
+      tiles.add(
+        HeatmapTileData(
+          id: entry.key,
+          label: entry.key,
+          subLabel: plPct == null ? '' : formatPercent(plPct),
+          weight: value.abs() < 1 ? 1.0 : value.abs(),
+          color: heatmapDivergingColor(colors, plPct, scale: 20.0),
+        ),
+      );
+    }
+    tiles.sort((a, b) => b.weight.compareTo(a.weight));
+    return tiles;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -573,25 +604,7 @@ class _PortfolioHeatmapCard extends StatelessWidget {
             else
               HeatmapTreemap(
                 height: 230,
-                tiles: <HeatmapTileData>[
-                  for (final p in positions)
-                    HeatmapTileData(
-                      id: p.symbol,
-                      label: p.symbol,
-                      subLabel: p.gainLossPct == null
-                          ? ''
-                          : formatPercent(p.gainLossPct),
-                      weight:
-                          (p.currentValueFcfa ?? p.totalCost ?? 1.0).abs() < 1
-                          ? 1.0
-                          : (p.currentValueFcfa ?? p.totalCost ?? 1.0).abs(),
-                      color: heatmapDivergingColor(
-                        colors,
-                        p.gainLossPct,
-                        scale: 20.0,
-                      ),
-                    ),
-                ],
+                tiles: _symbolTiles(positions, colors),
               ),
           ],
         ),
@@ -635,7 +648,7 @@ class _BilansCard extends StatelessWidget {
                     context,
                     title: 'Bilans mensuels',
                     body:
-                        'Chaque bilan valorise vos lignes de position aux derniers cours de clôture locaux connus à la fin du mois. La variation du mois tient compte des dépôts et retraits nets enregistrés sur le mois. Quand aucun cours local n’est disponible à cette date, le prix de revient est utilisé pour éviter une fausse perte.',
+                        'Chaque bilan valorise vos positions aux derniers cours locaux connus (prix de revient à défaut), y compris les titres vendus depuis. Si vous enregistrez des dépôts/retraits, la performance porte sur le patrimoine total (titres + trésorerie) hors dépôts et retraits. Sinon, les achats et ventes de titres sont neutralisés comme flux de capital et les dividendes perçus s’ajoutent au gain. Le pourcentage est pondéré par les dates des flux (méthode de Dietz modifié).',
                   ),
                 ),
               ],
@@ -959,6 +972,7 @@ class PortfolioGoalTab extends ConsumerWidget {
             style: TextStyle(color: Theme.of(context).colorScheme.muted),
           ),
         ),
+        const SizedBox(width: 12),
         Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
       ],
     ),
@@ -1194,39 +1208,29 @@ class _PortfolioTransactionsTabState
           children: <Widget>[
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-              child: Row(
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: <Widget>[
-                          for (final f in const <(String, String)>[
-                            ('all', 'Tout'),
-                            ('buy', 'Achats'),
-                            ('sell', 'Ventes'),
-                            ('dividend', 'Dividendes'),
-                            ('cash', 'Dépôts/Retraits'),
-                          ])
-                            Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: ChoiceChip(
-                                label: Text(f.$2),
-                                selected: _filter == f.$1,
-                                showCheckmark: false,
-                                onSelected: (_) =>
-                                    setState(() => _filter = f.$1),
-                              ),
-                            ),
-                        ],
-                      ),
+                  for (final f in const <(String, String)>[
+                    ('all', 'Tout'),
+                    ('buy', 'Achats'),
+                    ('sell', 'Ventes'),
+                    ('dividend', 'Dividendes'),
+                    ('cash', 'Dépôts/Retraits'),
+                  ])
+                    ChoiceChip(
+                      label: Text(f.$2),
+                      selected: _filter == f.$1,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() => _filter = f.$1),
                     ),
-                  ),
-                  const SizedBox(width: 8),
                   FilledButton.tonalIcon(
                     key: const Key('add-transaction-btn'),
                     style: FilledButton.styleFrom(
-                      minimumSize: const Size(72, 44),
+                      minimumSize: const Size(72, 40),
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                     ),
                     onPressed: _openCreateDialog,

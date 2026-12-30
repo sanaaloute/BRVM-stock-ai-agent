@@ -228,6 +228,62 @@ void main() {
     },
   );
 
+  testWidgets('StockCompareScreen picker loads stocks asynchronously', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(430, 950);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final comparison = StockComparison.fromJson(<String, dynamic>{
+      'symbols': <String>['SNTS', 'SLBC'],
+      'rows': <Map<String, dynamic>>[],
+    });
+
+    var fetchCount = 0;
+    Future<List<PalmaresStock>> loadPalmares() async {
+      fetchCount++;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      return const <PalmaresStock>[
+        PalmaresStock(symbol: 'SNTS', name: 'Sonatel'),
+        PalmaresStock(symbol: 'SLBC', name: 'Solibra'),
+        PalmaresStock(symbol: 'BOAC', name: 'BOA Côte d’Ivoire'),
+        PalmaresStock(symbol: 'NTLC', name: 'Nestlé Côte d’Ivoire'),
+      ];
+    }
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          stockCompareProvider.overrideWith((ref, csv) async => comparison),
+          palmaresProvider.overrideWith((ref) => loadPalmares()),
+        ],
+        child: const MaterialApp(home: StockCompareScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(fetchCount, 0);
+
+    await tester.tap(find.widgetWithText(ActionChip, 'Ajouter'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.text('Aucun autre titre trouvé.'), findsNothing);
+    expect(fetchCount, 1);
+
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'BOAC'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'NTLC'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'SNTS'), findsNothing);
+
+    await tester.tap(find.widgetWithText(ListTile, 'BOAC'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(InputChip, 'BOAC'), findsOneWidget);
+    expect(find.text('Touchez un titre pour le remplacer'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('NotificationsScreen lists items and marks all read', (
     tester,
   ) async {

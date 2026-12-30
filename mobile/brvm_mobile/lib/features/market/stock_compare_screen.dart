@@ -125,8 +125,7 @@ class _StockCompareScreenState extends ConsumerState<StockCompareScreen> {
     _sync(_selected.where((s) => s != sym).toList());
   }
 
-  Future<void> _addSymbolDialog() async {
-    final stocks = ref.read(palmaresProvider).valueOrNull ?? const [];
+  Future<void> _addSymbolDialog({int? replaceIndex}) async {
     final picked = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -135,90 +134,121 @@ class _StockCompareScreenState extends ConsumerState<StockCompareScreen> {
         var query = '';
         return StatefulBuilder(
           builder: (ctx, setModalState) {
-            final q = normalizeForSearch(query);
-            final candidates = stocks.where((s) {
-              if (_selected.contains(s.symbol)) return false;
-              if (q.isEmpty) return true;
-              return normalizeForSearch(s.symbol).contains(q) ||
-                  normalizeForSearch(s.name ?? '').contains(q);
-            }).toList();
-            return SafeArea(
-              child: Padding(
-                padding: EdgeInsets.only(
-                  bottom: MediaQuery.of(ctx).viewInsets.bottom,
-                ),
-                child: SizedBox(
-                  height: MediaQuery.of(ctx).size.height * 0.65,
-                  child: Column(
-                    children: <Widget>[
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            'Choisir un titre à comparer',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 16,
+            return Consumer(
+              builder: (context, ref, _) {
+                final stocksAsync = ref.watch(palmaresProvider);
+                final stocks = stocksAsync.valueOrNull ?? const [];
+                final q = normalizeForSearch(query);
+                final candidates = stocks.where((s) {
+                  if (replaceIndex == null && _selected.contains(s.symbol)) {
+                    return false;
+                  }
+                  if (q.isEmpty) return true;
+                  return normalizeForSearch(s.symbol).contains(q) ||
+                      normalizeForSearch(s.name ?? '').contains(q);
+                }).toList();
+                return SafeArea(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      bottom: MediaQuery.of(ctx).viewInsets.bottom,
+                    ),
+                    child: SizedBox(
+                      height: MediaQuery.of(ctx).size.height * 0.65,
+                      child: Column(
+                        children: <Widget>[
+                          const Padding(
+                            padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                'Choisir un titre à comparer',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 16,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: TextField(
-                          autofocus: true,
-                          decoration: const InputDecoration(
-                            hintText: 'Symbole ou nom (ex. BOAC, Sonatel…)',
-                            prefixIcon: Icon(Icons.search),
-                            isDense: true,
-                          ),
-                          onChanged: (v) => setModalState(() => query = v),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Expanded(
-                        child: candidates.isEmpty
-                            ? const Center(
-                                child: Text('Aucun autre titre trouvé.'),
-                              )
-                            : ListView.builder(
-                                itemCount: candidates.length,
-                                itemBuilder: (_, i) {
-                                  final s = candidates[i];
-                                  return ListTile(
-                                    dense: true,
-                                    title: Text(
-                                      s.symbol,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    subtitle: s.name != null
-                                        ? Text(
-                                            s.name!,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          )
-                                        : null,
-                                    onTap: () =>
-                                        Navigator.of(ctx).pop(s.symbol),
-                                  );
-                                },
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: TextField(
+                              autofocus: true,
+                              decoration: const InputDecoration(
+                                hintText: 'Symbole ou nom (ex. BOAC, Sonatel…)',
+                                prefixIcon: Icon(Icons.search),
+                                isDense: true,
                               ),
+                              onChanged: (v) => setModalState(() => query = v),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Expanded(
+                            child: stocksAsync.isLoading && stocks.isEmpty
+                                ? const Center(
+                                    child: CircularProgressIndicator(),
+                                  )
+                                : candidates.isEmpty
+                                ? Center(
+                                    child: Text(
+                                      stocksAsync.hasError
+                                          ? 'Impossible de charger les titres. Réessayez.'
+                                          : 'Aucun autre titre trouvé.',
+                                    ),
+                                  )
+                                : ListView.builder(
+                                    itemCount: candidates.length,
+                                    itemBuilder: (_, i) {
+                                      final s = candidates[i];
+                                      return ListTile(
+                                        dense: true,
+                                        title: Text(
+                                          s.symbol,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        subtitle: s.name != null
+                                            ? Text(
+                                                s.name!,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              )
+                                            : null,
+                                        onTap: () =>
+                                            Navigator.of(ctx).pop(s.symbol),
+                                      );
+                                    },
+                                  ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             );
           },
         );
       },
     );
-    if (picked != null && !_selected.contains(picked)) {
+    if (picked == null) return;
+    if (replaceIndex != null && replaceIndex < _selected.length) {
+      if (_selected.contains(picked) && _selected[replaceIndex] != picked) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$picked est déjà dans la comparaison.')),
+          );
+        }
+        return;
+      }
+      final next = List<String>.of(_selected);
+      next[replaceIndex] = picked;
+      _sync(next);
+    } else if (!_selected.contains(picked)) {
       if (_selected.length >= 3) {
-        _sync(<String>[_selected[0], _selected[1], picked]);
+        final next = List<String>.of(_selected);
+        next[next.length - 1] = picked;
+        _sync(next);
       } else {
         _sync(<String>[..._selected, picked]);
       }
@@ -270,32 +300,36 @@ class _StockCompareScreenState extends ConsumerState<StockCompareScreen> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                for (final sym in _selected)
-                  Chip(
+                for (var i = 0; i < _selected.length; i++)
+                  InputChip(
+                    tooltip: 'Toucher pour remplacer ${_selected[i]}',
                     label: Text(
-                      sym,
+                      _selected[i],
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     avatar: CircleAvatar(
                       backgroundColor: colors.primary.withValues(alpha: 0.15),
                       child: Text(
-                        '${sym.hashCode.abs() % 9 + 1}',
-                        style: TextStyle(fontSize: 10, color: colors.primary),
+                        '${i + 1}',
+                        style: TextStyle(fontSize: 11, color: colors.primary),
                       ),
                     ),
-                    onDeleted: () => _remove(sym),
+                    onPressed: () => _addSymbolDialog(replaceIndex: i),
+                    onDeleted: () => _remove(_selected[i]),
                   ),
                 if (_selected.length < 3)
                   ActionChip(
                     avatar: const Icon(Icons.add, size: 18),
                     label: const Text('Ajouter'),
-                    onPressed: _addSymbolDialog,
+                    onPressed: () => _addSymbolDialog(),
                   )
                 else
-                  OutlinedButton.icon(
-                    onPressed: () => _addSymbolDialog(),
-                    icon: const Icon(Icons.swap_horiz, size: 18),
-                    label: const Text('Remplacer un titre'),
+                  Text(
+                    'Toucher un titre pour le remplacer',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
               ],
             ),

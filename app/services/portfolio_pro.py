@@ -1263,39 +1263,92 @@ def build_portfolio_overview(
 
 
 def compute_monthly_bilans(principal_id: int, account: str | None = None, months: int = 12) -> list[dict[str, Any]]:
-    """Monthly portfolio statements valued at local closing prices (never scraped)."""
+    """Monthly statements at local closing prices, adjusted for external flows (Modified Dietz).
+
+    Reconstructs historical holdings from ledger buys/sells (so lots later sold still count in prior
+    months, and buys never count as gains) plus open manual/legacy lots lacking a buy ledger row.
+    When cash deposits/withdrawals exist, tracks total wealth (positions + cash balance) with
+    deposits/withdrawals as external flows; otherwise tracks securities value with net purchases as
+    external flows and dividends received included in income.
+    """
     from app.utils._data import load_price_on_or_before
 
-    positions_lots = _positions_for_account(principal_id, account)
-    if not positions_lots:
-        return []
     db_migrate.ensure_schema()
+    selected = _clean_name(account) if account else None
     with db_engine.session_scope() as s:
-        div_by_month: dict[str, float] = {}
-        dq_all = select(models.PortfolioDividend.payment_date, models.PortfolioDividend.amount).where(
+        lot_q = select(models.Portfolio).where(models.Portfolio.telegram_id == principal_id)
+        tx_q = select(models.PortfolioTransaction).where(models.PortfolioTransaction.telegram_id == principal_id)
+        div_q = select(models.PortfolioDividend.payment_date, models.PortfolioDividend.amount).where(
             models.PortfolioDividend.telegram_id == principal_id
         )
-        if account is not None:
-            dq_all = dq_all.where(models.PortfolioDividend.portfolio_name == account)
-        for pdate, amt in s.execute(dq_all).all():
-            mk = str(pdate or "")[:7]
-            div_by_month[mk] = div_by_month.get(mk, 0.0) + float(amt or 0.0)
-        cq = select(models.PortfolioTransaction.side, models.PortfolioTransaction.amount, models.PortfolioTransaction.tx_date).where(
-            models.PortfolioTransaction.telegram_id == principal_id,
-            models.PortfolioTransaction.side.in_(("deposit", "withdrawal")),
-        )
-        if account is not None:
-            cq = cq.where(models.PortfolioTransaction.portfolio_name == account)
-        cash_tx = list(s.execute(cq).all())
+        if selected is not None:
+            lot_q = lot_q.where(models.Portfolio.portfolio_name == selected)
+            tx_q = tx_q.where(models.PortfolioTransaction.portfolio_name == selected)
+            div_q = div_q.where(models.PortfolioDividend.portfolio_name == selected)
+        lots = list(s.execute(lot_q).scalars().all())
+        txs = list(s.execute(tx_q).scalars().all())
+        div_rows = list(s.execute(div_q).all())
+
+    buy_lot_ids = {t.lot_id for t in txs if t.side == "buy" and t.lot_id is not None}
+
+    # (date_iso, symbol, qty_delta, cash_delta_on_broker_cash, unit_buy_price_for_fallback)
+    pos_events: list[tuple[str, str, float, float, float | None]] = []
+    cash_ext: list[tuple[str, float]] = []
+    for t in txs:
+        d = str(t.tx_date or "")[:10]
+        if not d:
+            continue
+        if t.side in ("buy", "sell") and t.symbol and float(t.quantity or 0.0) > 0:
+            sym = str(t.symbol).upper()
+            q = float(t.quantity)
+            amt = float(t.amount or 0.0) or (q * float(t.price or 0.0))
+            fees = float(t.fees or 0.0)
+            if t.side == "buy":
+                unit = float(t.price or 0.0) or (amt / q)
+                pos_events.append((d, sym, q, -(amt + fees), unit))
+            else:
+                pos_events.append((d, sym, -q, amt - fees, None))
+        elif t.side == "deposit":
+            cash_ext.append((d, float(t.amount or 0.0)))
+        elif t.side == "withdrawal":
+            cash_ext.append((d, -float(t.amount or 0.0)))
+
+    open_now_by_sym: dict[str, float] = {}
+    for l in lots:
+        sym = str(l.symbol).upper()
+        open_now_by_sym[sym] = open_now_by_sym.get(sym, 0.0) + float(l.quantity)
+    ledger_net_by_sym: dict[str, float] = {}
+    for _, sym, qd, _, _ in pos_events:
+        ledger_net_by_sym[sym] = ledger_net_by_sym.get(sym, 0.0) + qd
+
+    untracked_by_sym: dict[str, list[Any]] = {}
+    for l in lots:
+        if l.id not in buy_lot_ids:
+            untracked_by_sym.setdefault(str(l.symbol).upper(), []).append(l)
+    for sym, sym_lots in untracked_by_sym.items():
+        residual = max(0.0, open_now_by_sym.get(sym, 0.0) - ledger_net_by_sym.get(sym, 0.0))
+        for l in sorted(sym_lots, key=lambda x: str(x.buy_date), reverse=True):
+            if residual <= 1e-9:
+                break
+            take = min(float(l.quantity), residual)
+            if take <= 1e-9:
+                continue
+            residual -= take
+            bprice = float(l.buy_price or 0.0)
+            pos_events.append((str(l.buy_date)[:10], sym, take, -(take * bprice), bprice))
+
+    div_by_date = [(str(pd or "")[:10], float(amt or 0.0)) for pd, amt in div_rows if str(pd or "")[:10]]
+    if not pos_events and not cash_ext:
+        return []
 
     today = date.today()
+    has_cash_flows = any(abs(a) > 1e-9 for _, a in cash_ext)
+    pos_events.sort(key=lambda e: e[0])
+
     month_ends: list[date] = []
     y, m = today.year, today.month
     for _ in range(max(1, min(36, months))):
-        if m == 12:
-            nxt = date(y + 1, 1, 1)
-        else:
-            nxt = date(y, m + 1, 1)
+        nxt = date(y + 1, 1, 1) if m == 12 else date(y, m + 1, 1)
         month_ends.append(nxt - timedelta(days=1))
         y, m = (y - 1, 12) if m == 1 else (y, m - 1)
     month_ends.reverse()
@@ -1312,46 +1365,84 @@ def compute_monthly_bilans(principal_id: int, account: str | None = None, months
             price_cache[key] = float(row["price"]) if row and row.get("price") else None
         return price_cache[key] if price_cache[key] is not None else fallback
 
+    def pos_value_at(d: date) -> tuple[float, int]:
+        d_iso = min(d, today).isoformat()
+        qty: dict[str, float] = {}
+        buy_cost: dict[str, float] = {}
+        buy_qty: dict[str, float] = {}
+        for ed, sym, qd, _, bprice in pos_events:
+            if ed > d_iso:
+                break
+            qty[sym] = qty.get(sym, 0.0) + qd
+            if qd > 0 and bprice is not None:
+                buy_cost[sym] = buy_cost.get(sym, 0.0) + qd * bprice
+                buy_qty[sym] = buy_qty.get(sym, 0.0) + qd
+        total = 0.0
+        count = 0
+        for sym, q in qty.items():
+            if q <= 1e-9:
+                continue
+            fallback = (buy_cost[sym] / buy_qty[sym]) if buy_qty.get(sym, 0.0) > 0 else 0.0
+            total += price_at(sym, min(d, today), fallback) * q
+            count += 1
+        return total, count
+
+    def cash_at(d: date) -> float:
+        d_iso = min(d, today).isoformat()
+        c = sum(a for dt, a in cash_ext if dt <= d_iso)
+        c += sum(a for dt, a in div_by_date if dt <= d_iso)
+        c += sum(cd for ed, _, _, cd, _ in pos_events if ed <= d_iso)
+        return c
+
     out: list[dict[str, Any]] = []
-    prev_end: float | None = None
     for me in month_ends:
-        month_key = me.strftime("%Y-%m")
-        div_sum = div_by_month.get(month_key, 0.0)
-
-        net_dep = 0.0
-        for side_v, amt_v, date_v in cash_tx:
-            if str(date_v or "")[:7] == month_key:
-                net_dep += float(amt_v) if side_v == "deposit" else -float(amt_v)
-
-        end_val = 0.0
-        syms_held: set[str] = set()
-        cost_basis_at_start = 0.0
-        for p in positions_lots:
-            for lot in p["lots"]:
-                bday = date.fromisoformat(str(lot["buy_date"])[:10])
-                if bday <= me:
-                    val = price_at(p["symbol"], me, float(lot["buy_price"])) * float(lot["quantity"])
-                    end_val += val
-                    syms_held.add(p["symbol"])
-                    if bday < me.replace(day=1):
-                        cost_basis_at_start += float(lot["buy_price"]) * float(lot["quantity"])
-        if not syms_held:
-            prev_end = None
+        month_start = me.replace(day=1)
+        end_d = min(me, today)
+        if end_d < month_start:
             continue
-        start_val = prev_end if prev_end is not None else cost_basis_at_start
-        change = end_val - start_val - net_dep if prev_end is not None else (end_val - cost_basis_at_start)
-        change_pct = round(change / start_val * 100.0, 2) if start_val > 0 else None
+        end_iso = end_d.isoformat()
+        if not any(ed <= end_iso for ed, *_ in pos_events):
+            continue
+        start_d = month_start - timedelta(days=1)
+        start_pos, _ = pos_value_at(start_d)
+        end_pos, n_pos = pos_value_at(end_d)
+        m_start_iso = month_start.isoformat()
+        div_sum = sum(a for dt, a in div_by_date if m_start_iso <= dt <= end_iso)
+        net_dep = sum(a for dt, a in cash_ext if m_start_iso <= dt <= end_iso)
+
+        if has_cash_flows:
+            start_val = start_pos + cash_at(start_d)
+            end_val = end_pos + cash_at(end_d)
+            flows = [(date.fromisoformat(dt), a) for dt, a in cash_ext if m_start_iso <= dt <= end_iso]
+            net_flow = net_dep
+            change = end_val - start_val - net_flow
+        else:
+            start_val = start_pos
+            end_val = end_pos
+            flows = [
+                (date.fromisoformat(ed), -cd)
+                for ed, _, _, cd, _ in pos_events
+                if m_start_iso <= ed <= end_iso
+            ]
+            net_flow = sum(a for _, a in flows)
+            change = end_val - start_val - net_flow + div_sum
+
+        period_days = max(1, (end_d - month_start).days + 1)
+        denom = start_val + sum(a * ((period_days - (fd - month_start).days) / period_days) for fd, a in flows)
+        change_pct = round(change / denom * 100.0, 2) if denom > 1e-6 else None
         label = f"{MONTH_NAMES_FR[me.month - 1]} {me.year}"
         out.append({
-            "month": month_key, "label": label, "period_type": "month",
+            "month": me.strftime("%Y-%m"),
+            "label": label,
+            "period_type": "month",
+            "basis": "wealth" if has_cash_flows else "securities",
             "start_value_fcfa": round(start_val, 2),
             "end_value_fcfa": round(end_val, 2),
             "change_fcfa": round(change, 2),
             "change_pct": change_pct,
             "dividends_fcfa": round(div_sum, 2),
             "net_deposits_fcfa": round(net_dep, 2),
-            "positions_count": len(syms_held),
+            "net_flows_fcfa": round(net_flow, 2),
+            "positions_count": n_pos,
         })
-        prev_end = end_val
-    out.reverse()
     return out
