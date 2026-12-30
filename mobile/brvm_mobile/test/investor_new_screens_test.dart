@@ -111,6 +111,38 @@ void main() {
     expect(computeBinaryTreemap(const <double>[], 100, 100), isEmpty);
   });
 
+  testWidgets('HeatmapTreemap tiny tiles never overflow at larger text scale', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 500);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.4)),
+            child: HeatmapTreemap(
+              height: 110,
+              tiles: <HeatmapTileData>[
+                for (final w in <double>[900, 300, 40, 5, 2, 1, 800, 120])
+                  HeatmapTileData(
+                    id: '$w',
+                    label: 'NTLC$w',
+                    subLabel: '+12,34 %',
+                    weight: w,
+                    color: const Color(0xFF15803D),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   test('groupStocksBySector groups and sorts by market cap', () {
     final groups = groupStocksBySector(<PalmaresStock>[
       PalmaresStock(symbol: 'A', sector: 'BANK', capitalisation: 100),

@@ -201,38 +201,48 @@ class _TreemapCell extends StatelessWidget {
           onTap: tile.onTap,
           child: LayoutBuilder(
             builder: (context, c) {
-              final showSub =
-                  c.maxHeight >= 38 &&
-                  c.maxWidth >= 52 &&
-                  tile.subLabel.isNotEmpty;
+              final w = c.maxWidth;
+              final h = c.maxHeight;
+              if (w < 24 || h < 14) {
+                return const SizedBox.expand();
+              }
+              final showSub = h >= 46 && w >= 58 && tile.subLabel.isNotEmpty;
               return Padding(
-                padding: const EdgeInsets.all(4),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      tile.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: fg,
-                        fontWeight: FontWeight.w800,
-                        fontSize: c.maxWidth < 50 ? 9.5 : 11.5,
-                      ),
-                    ),
-                    if (showSub)
-                      Text(
-                        tile.subLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: fg.withValues(alpha: 0.92),
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
+                padding: EdgeInsets.symmetric(
+                  horizontal: 3,
+                  vertical: h < 26 ? 1 : 3,
+                ),
+                child: Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          tile.label,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(
+                            color: fg,
+                            fontWeight: FontWeight.w800,
+                            fontSize: w < 44 ? 10.5 : 12,
+                          ),
                         ),
-                      ),
-                  ],
+                        if (showSub)
+                          Text(
+                            tile.subLabel,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: TextStyle(
+                              color: fg.withValues(alpha: 0.92),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               );
             },
