@@ -293,11 +293,13 @@ def _scrub_vendor_refs(section: Any) -> Any:
 
 
 def _tavily_site_news(limit: int = 20) -> dict[str, Any]:
-    """Discover market news via the search API (server-side fetch — works even
-    when the source site blocks our network). Returns the standard news shape."""
+    """Discover BRVM / UEMOA market news articles via the search API. Strictly
+    filters to real article URLs and excludes CEMAC-specific coverage."""
     import config
 
-    out: dict[str, Any] = {"source": "search", "url": "", "items": [], "error": None}
+    from app.scrapers.sikafinance_actualites import filter_market_news_items
+
+    out: dict[str, Any] = {"source": "search", "items": [], "error": None}
     if not config.TAVILY_API_KEY:
         out["error"] = "Actualités indisponibles pour le moment."
         return out
@@ -305,30 +307,32 @@ def _tavily_site_news(limit: int = 20) -> dict[str, Any]:
         from tavily import TavilyClient
 
         client = TavilyClient(api_key=config.TAVILY_API_KEY)
-        r = client.search(
-            query="actualités bourse BRVM Côte d'Ivoire UEMOA",
-            include_domains=["sikafinance.com"],
-            max_results=min(limit, 20),
-            search_depth="basic",
-        )
-        seen: set[str] = set()
-        for res in r.get("results", []):
-            url = res.get("url") or ""
-            title = (res.get("title") or "").strip()
-            if not url or not title or url in seen:
+        raw_results: list[dict[str, Any]] = []
+        for kwargs in (
+            {"topic": "news", "days": 45, "search_depth": "basic"},
+            {"days": 45, "search_depth": "basic"},
+        ):
+            try:
+                r = client.search(
+                    query="BRVM bourse actualités marché UEMOA",
+                    include_domains=["sikafinance.com"],
+                    max_results=min(limit, 20),
+                    **kwargs,
+                )
+                raw_results.extend(r.get("results") or [])
+            except Exception:
                 continue
-            if "/marches/" not in url:
-                continue
-            seen.add(url)
-            snippet = (res.get("content") or "").strip()
-            out["items"].append({
-                "date": (res.get("published_date") or "")[:10],
-                "title": title,
-                "url": url,
-                "snippet": snippet[:300],
-            })
+            if filter_market_news_items([
+                {"title": x.get("title"), "url": x.get("url"), "snippet": x.get("content"), "date": x.get("published_date")}
+                for x in raw_results
+            ], limit=limit):
+                break
+        out["items"] = filter_market_news_items([
+            {"title": x.get("title"), "url": x.get("url"), "snippet": x.get("content"), "date": x.get("published_date")}
+            for x in raw_results
+        ], limit=limit)
         if not out["items"]:
-            out["error"] = "search returned no items"
+            out["error"] = "Aucune actualité trouvée."
     except Exception:
         import logging
 
@@ -340,20 +344,31 @@ def _tavily_site_news(limit: int = 20) -> dict[str, Any]:
 def _market_news_payload() -> dict[str, Any]:
     import time
 
+    from app.scrapers.sikafinance_actualites import filter_market_news_items
+
     now = time.monotonic()
     cached = _news_cache["payload"]
     if cached is not None and now - _news_cache["at"] < _NEWS_CACHE_TTL:
         return cached
     from app.utils.news import get_brvm_official_announcements, get_sikafinance_actualites_bourse
 
-    # Chain: direct scrape → browser render (inside the scraper) → search API →
-    # BRVM official announcements. First source with items wins.
+    # Chain: listing (direct → Tavily extract → browser inside scraper) → search
+    # API → BRVM official announcements. Navigation links and CEMAC pages are
+    # stripped at every step so they never short-circuit the chain.
     payload = get_sikafinance_actualites_bourse(limit=25)
-    items = payload.get("items") or []
-    if not items:
-        payload = _tavily_site_news(limit=20)
-        items = payload.get("items") or []
-    if not items:
+    clean_items = filter_market_news_items(payload.get("items") or [], limit=25)
+    if clean_items:
+        payload = dict(payload)
+        payload["items"] = clean_items
+    else:
+        payload = {}
+    if not payload:
+        search_payload = _tavily_site_news(limit=20)
+        search_items = filter_market_news_items(search_payload.get("items") or [], limit=20)
+        if search_items:
+            payload = dict(search_payload)
+            payload["items"] = search_items
+    if not payload:
         fallback = get_brvm_official_announcements(limit=25)
         fb_items = fallback.get("items") or []
         if fb_items:
@@ -362,13 +377,15 @@ def _market_news_payload() -> dict[str, Any]:
                 "items": [
                     {
                         "date": it.get("date"),
-                        "title": it.get("title"),
+                        "title": f"{it.get('company') or ''} — {it.get('title') or ''}".strip(" —"),
                         "url": it.get("pdf_url") or it.get("url") or "https://www.brvm.org/",
-                        "snippet": it.get("company"),
+                        "snippet": "Communiqué officiel BRVM",
                     }
                     for it in fb_items
                 ],
             }
+        else:
+            payload = {"source": "BRVM", "items": [], "error": "Actualités indisponibles pour le moment."}
     payload = _scrub_vendor_refs(payload)
     _news_cache["payload"] = payload
     _news_cache["at"] = now
