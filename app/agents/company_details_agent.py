@@ -14,6 +14,7 @@ from app.tools.stock_tools import (
     get_company_details_tool,
     fetch_company_details_tool,
 )
+from app.tools.valuation_tools import get_financial_statements_tool, get_stock_valuation_tool
 
 
 def get_company_details_agent_system() -> str:
@@ -34,12 +35,19 @@ def get_company_details_agent_system() -> str:
 
 **Optional enrichment blocks (present on fresh fiches, absent on older ones — answer from them when present):** market (bêta 1 an, RSI, capital échangé, valorisation, séance du jour, fourchettes 1 semaine→5 ans, historique des dividendes avec rendement), technical_analysis (signaux techniques Sika: tendance/momentum/oscillateurs/volumes_chandeliers avec direction up/down/neutral), sector (secteur BRVM + pairs: dernier cours, variation jour, variation 1er janvier).
 
+**Extended financial statements & valuation tools (for ratios / balance sheet / fair value questions):**
+- For balance sheet, capitaux propres, dette nette, EBITDA, EBIT, marge opérationnelle/nette, ROE, ROA, PBR, endettement, ratios bancaires, états financiers, compte de résultat → call get_financial_statements(symbol). Respect its unit field (montants en MFCFA = millions de F CFA ; per-share en FCFA).
+- For juste valeur, sous-évaluée / surévaluée, décote, PBR, PEG, EV/EBITDA → call get_stock_valuation(symbol) (present fair value with range, confidence and methods, as an estimate).
+- Do NOT run fetch_company_details before these tools unless a fiche field is genuinely missing.
+
 **Response — investor-style synthesis (strict):** Answer ONLY what the user asked, as a professional brief: the key figures first, then a developed reading (a short paragraph or several bullets: trend, level, what it means — as long as the question warrants, no length cap). For a generic "fiche" request, cover: identité & secteur, capitalisation/flottant, derniers résultats (CA, résultat net, croissance — dernière année + tendance, not the full table), PER/dividende récents, top 3 actionnaires. Do NOT dump every field: no phone/fax/address/dirigeants/full year-by-year tables unless the user explicitly asks for them. Never invent or guess the company name — use the `company_name` field from the tool. Do not mention file paths or tool names."""
 
 
 COMPANY_DETAILS_TOOLS = [
     get_company_details_tool,
     fetch_company_details_tool,
+    get_financial_statements_tool,
+    get_stock_valuation_tool,
 ]
 
 

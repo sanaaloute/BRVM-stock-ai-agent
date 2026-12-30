@@ -66,6 +66,10 @@ class ChatState {
       );
 }
 
+/// Brouillon externe à envoyer automatiquement à Kora (ex. bouton « Analyser
+/// avec Kora » depuis la fiche titre). Consommé et remis à null par ChatScreen.
+final chatDraftProvider = StateProvider<String?>((ref) => null);
+
 /// Clé de la famille : '' ou préfixe 'new-' = conversation vierge
 /// (le suffixe numéroté force un état neuf à chaque « Nouvelle discussion »),
 /// sinon threadId existant dont on restaure l'historique.

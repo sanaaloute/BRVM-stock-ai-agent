@@ -69,6 +69,7 @@ def test_dividends_shared_page_cached_once(monkeypatch):
     monkeypatch.setattr(
         news_utils, "get_richbourse_dividends",
         lambda limit=50, symbol=None: calls.append(symbol) or {
+            "meta": {"fiscal_year": 2025, "payment_year": 2026},
             "items": [
                 {"symbol": "SNTS", "dividende": 1740.0},
                 {"symbol": "NTLC", "dividende": 150.0},

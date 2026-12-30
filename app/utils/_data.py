@@ -94,7 +94,7 @@ def _note_refresh_failure(key: str) -> None:
         logger.warning("Palmarès refresh failed (%s) (%d/%d before alert)", key, n, _FAILURE_ALERT_THRESHOLD)
 
 
-def fetch_palmares(period: str = "veille", progression: str = "tout", *, force_refresh: bool = False) -> list[dict[str, Any]]:
+def fetch_palmares(period: str = "veille", progression: str = "tout", *, force_refresh: bool = False, allow_live: bool = True) -> list[dict[str, Any]]:
     """Fetch palmarès from Rich Bourse (cached).
 
     Returns list of stocks with symbol, cours_actuel, volume, variation_pct,
@@ -102,9 +102,14 @@ def fetch_palmares(period: str = "veille", progression: str = "tout", *, force_r
     PALMARES_CACHE_TTL_SECONDS (default 300s). If a refresh fails or returns
     nothing, the last known good snapshot is served (stale-if-error) so the
     bot keeps answering during source outages.
+
+    allow_live=False returns only the cached rows (fresh, else stale, else [])
+    without ever scraping — required on user-facing HTTP request paths.
     """
     cache = get_palmares_cache()
     key = f"{period}|{progression}"
+    if not allow_live:
+        return cache.get(key) or cache.get_stale(key) or []
     if not force_refresh:
         cached = cache.get(key)
         if cached is not None:
@@ -256,18 +261,19 @@ def run_daily_timeseries_update(symbols: list[str]) -> list[dict[str, Any]]:
     return results
 
 
-def load_price_on_or_before(symbol: str, d: date, lookback_days: int = 7) -> dict[str, Any] | None:
+def load_price_on_or_before(symbol: str, d: date, lookback_days: int = 7, fetch_if_missing: bool = True) -> dict[str, Any] | None:
     """Most recent series row on or before date d.
 
     BRVM is closed on weekends and holidays, so an exact-date lookup often
     returns nothing. This looks back up to `lookback_days` and returns the
     last available trading day (row has keys: date, price, open, high, low, volume).
+    fetch_if_missing=False restricts to local CSVs (never scrapes).
     """
     rows = load_series(
         symbol,
         start_date=d - timedelta(days=lookback_days),
         end_date=d,
-        fetch_if_missing=True,
+        fetch_if_missing=fetch_if_missing,
     )
     return rows[-1] if rows else None
 

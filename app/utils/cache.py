@@ -61,7 +61,7 @@ class MarketDataCache:
             if entry is None:
                 return None
             ts, value = entry
-            if time.time() - ts > self.ttl:
+            if time.time() - ts >= self.ttl:
                 return None
             return value
 
@@ -70,6 +70,12 @@ class MarketDataCache:
         with self._lock:
             entry = self._store.get(key)
             return entry[1] if entry is not None else None
+
+    def get_timestamp(self, key: str) -> float | None:
+        """Epoch timestamp of the last cache write for key (None when absent)."""
+        with self._lock:
+            entry = self._store.get(key)
+            return entry[0] if entry is not None else None
 
     def set(self, key: str, value: Any) -> None:
         with self._lock:

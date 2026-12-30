@@ -3,13 +3,18 @@ import 'dart:math' as math;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/format.dart';
 import '../../core/ui.dart';
 import '../../core/widgets/company_logo.dart';
+import 'guru_scorecard_card.dart';
+import 'investor_models.dart' show QuoteStats;
 import 'stock_detail_models.dart';
 import 'stock_detail_providers.dart';
+import 'stock_detail_valuation_widgets.dart';
+import '../alerts/alerts_screen.dart' show showAlertFormDialog;
 
 /// Fiche investisseur d'un titre : cotation, graphique, score IA, profil,
 /// dividendes, actualités et prévision technique. Chaque section se dégrade
@@ -25,6 +30,45 @@ class StockDetailScreen extends ConsumerStatefulWidget {
 
 class _StockDetailScreenState extends ConsumerState<StockDetailScreen> {
   String _period = '3M';
+  final Map<String, GlobalKey> _jumpKeys = <String, GlobalKey>{};
+
+  GlobalKey _keyFor(String id) => _jumpKeys.putIfAbsent(id, GlobalKey.new);
+
+  void _jumpTo(String id) {
+    final ctx = _jumpKeys[id]?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  Widget _wrapJump(String id, Widget child) =>
+      KeyedSubtree(key: _keyFor(id), child: child);
+
+  List<(String, String)> _jumpItems(SymbolDetail d) {
+    final items = <(String, String)>[('top', 'Cours')];
+    if (d.valuation != null && d.valuation!.hasFairValue) {
+      items.add(('valuation', 'Valorisation'));
+    }
+    if (d.valuation?.guru != null && d.valuation!.guru!.hasData) {
+      items.add(('style', 'Style'));
+    }
+    if (d.valuation != null && d.valuation!.hasKeyIndicators) {
+      items.add(('indicateurs', 'Indicateurs'));
+    }
+    if (d.financials != null && d.financials!.hasData) {
+      items.add(('finances', 'Finances'));
+    }
+    if (d.technicalsDetail != null && d.technicalsDetail!.hasData) {
+      items.add(('technique', 'Technique'));
+    }
+    items.add(('dividendes', 'Dividendes'));
+    items.add(('actualites', 'Actualités'));
+    return items;
+  }
 
   Future<void> _refresh() async {
     ref.invalidate(stockDetailProvider(widget.symbol));
@@ -35,11 +79,31 @@ class _StockDetailScreenState extends ConsumerState<StockDetailScreen> {
   Widget build(BuildContext context) {
     final detail = ref.watch(stockDetailProvider(widget.symbol));
     return Scaffold(
-      appBar: KoraAppBar(title: Text(widget.symbol)),
+      appBar: KoraAppBar(
+        title: Text(widget.symbol),
+        actions: <Widget>[
+          IconButton(
+            key: const Key('compare-symbol-btn'),
+            tooltip: 'Comparer ce titre',
+            icon: const Icon(Icons.compare_arrows),
+            onPressed: () =>
+                context.push('/marche/comparer?symbol=${widget.symbol}'),
+          ),
+          WatchlistStarButton(symbol: widget.symbol),
+          IconButton(
+            tooltip: 'Créer une alerte',
+            icon: const Icon(Icons.notifications_none),
+            onPressed: () =>
+                showAlertFormDialog(context, initialSymbol: widget.symbol),
+          ),
+        ],
+      ),
       body: detail.when(
+        skipLoadingOnReload: true,
         loading: () => const LoadingView(message: 'Chargement des données…'),
         error: (error, _) => ErrorView(
-          message: 'Impossible de charger la fiche de ${widget.symbol}.\n$error',
+          message:
+              'Impossible de charger la fiche de ${widget.symbol}.\n$error',
           onRetry: _refresh,
         ),
         data: (d) => RefreshIndicator(
@@ -51,27 +115,113 @@ class _StockDetailScreenState extends ConsumerState<StockDetailScreen> {
                 padding: const EdgeInsets.all(16),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate(<Widget>[
-                    _HeaderCard(detail: d),
+                    _wrapJump('top', _HeaderCard(detail: d)),
                     const SizedBox(height: 12),
                     _ChartCard(
                       symbol: widget.symbol,
                       period: _period,
                       onPeriodChanged: (p) => setState(() => _period = p),
                     ),
-                    if (d.prediction != null) ...<Widget>[
+                    if (d.valuation != null &&
+                        d.valuation!.hasFairValue) ...<Widget>[
                       const SizedBox(height: 12),
-                      _PredictionCard(prediction: d.prediction!),
+                      _wrapJump(
+                        'valuation',
+                        ValuationInvestorCard(
+                          symbol: d.symbol,
+                          pack: d.valuation!,
+                        ),
+                      ),
+                    ],
+                    if (d.quoteStats != null) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _QuoteStatsGridCard(stats: d.quoteStats!),
+                    ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 46,
+                      child: _JumpBar(items: _jumpItems(d), onTap: _jumpTo),
+                    ),
+                    if (d.valuation?.guru != null &&
+                        d.valuation!.guru!.hasData) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _wrapJump(
+                        'style',
+                        GuruScorecardCard(pack: d.valuation!.guru!),
+                      ),
                     ],
                     if (d.score != null) ...<Widget>[
                       const SizedBox(height: 12),
                       _ScoreCard(score: d.score!),
                     ],
+                    if (d.valuation != null &&
+                        d.valuation!.sectorComparison.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 12),
+                      SectorComparisonCard(
+                        symbol: d.symbol,
+                        rows: d.valuation!.sectorComparison,
+                        tooltip: d.valuation!.tooltipFor('sector_comparison'),
+                      ),
+                    ],
+                    if (d.valuation != null &&
+                        d.valuation!.hasKeyIndicators) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _wrapJump(
+                        'indicateurs',
+                        KeyIndicatorsCard(
+                          indicators: d.valuation!.keyIndicators,
+                          tooltip: d.valuation!.tooltipFor('key_indicators'),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
+                    MyPositionOnStockCard(symbol: d.symbol),
+                    if (d.financials != null &&
+                        d.financials!.hasData) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _wrapJump(
+                        'finances',
+                        FinancialStatementsCard(
+                          statements: d.financials!,
+                          tooltip: d.valuation?.tooltipFor('finances'),
+                        ),
+                      ),
+                    ],
+                    if (d.technicalsDetail != null &&
+                        d.technicalsDetail!.hasData) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _wrapJump(
+                        'technique',
+                        TechnicalGaugesCard(technicals: d.technicalsDetail!),
+                      ),
+                    ],
+                    if (d.prediction != null) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _PredictionCard(prediction: d.prediction!),
+                    ],
+                    const SizedBox(height: 12),
+                    if (d.valuation?.dividendDetail != null &&
+                        (d.valuation!.dividendDetail!.lastAmount != null ||
+                            d
+                                .valuation!
+                                .dividendDetail!
+                                .history
+                                .isNotEmpty)) ...<Widget>[
+                      DividendAnalyticsCard(
+                        detail: d.valuation!.dividendDetail!,
+                        tooltip: d.valuation!.tooltipFor('dividends'),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     ..._spaced(_profileCards(d)),
                     const SizedBox(height: 12),
-                    _DividendsCard(detail: d),
+                    _wrapJump('dividendes', _DividendsCard(detail: d)),
+                    if (d.officialEvents.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _OfficialEventsCard(events: d.officialEvents),
+                    ],
                     const SizedBox(height: 12),
-                    _NewsCard(detail: d),
+                    _wrapJump('actualites', _NewsCard(detail: d)),
                     const SizedBox(height: 24),
                   ]),
                 ),
@@ -95,9 +245,8 @@ class _HeaderCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final quote = detail.quote;
-    final price = quote?.coursActuel ??
-        quote?.coursVeille ??
-        detail.history.lastPrice;
+    final price =
+        quote?.coursActuel ?? quote?.coursVeille ?? detail.history.lastPrice;
     // Marché fermé : pas de cours du jour (on affiche le dernier connu).
     final closed = quote == null || quote.coursActuel == null;
 
@@ -105,8 +254,9 @@ class _HeaderCard extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
-        border:
-            Border.all(color: colors.outlineVariant.withValues(alpha: 0.75)),
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: 0.75),
+        ),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -131,15 +281,17 @@ class _HeaderCard extends StatelessWidget {
                   children: <Widget>[
                     Text(
                       detail.symbol,
-                      style: theme.textTheme.headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.bold),
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     if (detail.companyName != null) ...<Widget>[
                       const SizedBox(height: 2),
                       Text(
                         detail.companyName!,
-                        style: theme.textTheme.bodyMedium
-                            ?.copyWith(color: colors.muted),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.muted,
+                        ),
                       ),
                     ],
                   ],
@@ -150,23 +302,66 @@ class _HeaderCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           PriceText(price, style: theme.textTheme.headlineSmall),
+          if (detail.valuation != null &&
+              detail.valuation!.hasFairValue) ...<Widget>[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: colors.primary.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.balance_outlined, size: 16, color: colors.primary),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'Juste valeur ${formatAmount(detail.valuation!.fairValue)} F · ${detail.valuation!.label ?? ''}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (detail.valuation!.upsidePct != null) ...<Widget>[
+                    const SizedBox(width: 6),
+                    Text(
+                      formatPercent(detail.valuation!.upsidePct),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: (detail.valuation!.upsidePct ?? 0) >= 0
+                            ? colors.gain
+                            : colors.loss,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
           if (closed) ...<Widget>[
             const SizedBox(height: 4),
             Text(
               'Marché fermé — dernier cours connu',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: colors.muted),
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.muted),
             ),
           ],
           if (quote != null &&
-              (quote.volume != null || quote.capitalisation != null)) ...<Widget>[
+              (quote.volume != null ||
+                  quote.capitalisation != null)) ...<Widget>[
             const SizedBox(height: 16),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: <Widget>[
                 if (quote.volume != null)
-                  StatChip(label: 'Volume', value: formatCompactAmount(quote.volume)),
+                  StatChip(
+                    label: 'Volume',
+                    value: formatCompactAmount(quote.volume),
+                  ),
                 if (quote.capitalisation != null)
                   StatChip(
                     label: 'Capitalisation',
@@ -194,10 +389,11 @@ class _ChartCard extends ConsumerWidget {
   final String period;
   final ValueChanged<String> onPeriodChanged;
 
-  static const _periods = <String>['1M', '3M', '6M', '1A', 'MAX'];
+  static const _periods = <String>['1S', '1M', '3M', '6M', 'YTD', '1A', 'MAX'];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final colors = Theme.of(context).colorScheme;
     final history = ref.watch(stockHistoryProvider((symbol, period)));
     return _CardSection(
       title: 'Cours',
@@ -205,7 +401,7 @@ class _ChartCard extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Wrap(
-            spacing: 8,
+            spacing: 5,
             runSpacing: 8,
             children: <Widget>[
               for (final p in _periods)
@@ -220,6 +416,7 @@ class _ChartCard extends ConsumerWidget {
           SizedBox(
             height: 230,
             child: history.when(
+              skipLoadingOnReload: true,
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (error, _) => _InlineMessage(
                 icon: Icons.cloud_off_outlined,
@@ -232,7 +429,33 @@ class _ChartCard extends ConsumerWidget {
                     text: 'Pas assez de données sur cette période.',
                   );
                 }
-                return _PriceChart(points: h.points, period: period);
+                final firstP = h.points.first.price;
+                final lastP = h.points.last.price;
+                final chgPct = (firstP != null && lastP != null && firstP > 0)
+                    ? (lastP / firstP - 1) * 100
+                    : null;
+                final chgColor = chgPct == null || chgPct == 0
+                    ? colors.muted
+                    : (chgPct > 0 ? colors.gain : colors.loss);
+                return Column(
+                  children: <Widget>[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Évolution sur la période : ${formatPercent(chgPct)}',
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: chgColor,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Expanded(
+                      child: _PriceChart(points: h.points, period: period),
+                    ),
+                  ],
+                );
               },
             ),
           ),
@@ -262,7 +485,7 @@ class _PeriodChip extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
           color: selected
@@ -277,10 +500,10 @@ class _PeriodChip extends StatelessWidget {
         child: Text(
           label,
           style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: color,
-                fontWeight: FontWeight.w700,
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-              ),
+            color: color,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+          ),
         ),
       ),
     );
@@ -297,10 +520,10 @@ class _PriceChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final caption = Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: colors.muted,
-          fontSize: 10,
-          fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-        );
+      color: colors.muted,
+      fontSize: 10,
+      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+    );
 
     final prices = points.map((p) => p.price!).toList();
     var minY = prices.reduce(math.min);
@@ -310,6 +533,11 @@ class _PriceChart extends StatelessWidget {
     minY -= pad;
     maxY += pad;
     final yInterval = _niceInterval(range <= 0 ? pad * 2 : range);
+    if (yInterval > 0) {
+      minY = (minY / yInterval).floorToDouble() * yInterval;
+      maxY = (maxY / yInterval).ceilToDouble() * yInterval;
+      if (maxY - minY < yInterval) maxY = minY + yInterval;
+    }
 
     // Hausse si le dernier cours visible >= au premier, baisse sinon.
     final up = prices.last >= prices.first;
@@ -323,8 +551,9 @@ class _PriceChart extends StatelessWidget {
     String dateLabel(DateTime d) {
       String two(int v) => v.toString().padLeft(2, '0');
       return switch (period) {
+        '1S' => '${two(d.day)}/${two(d.month)}',
         '1M' || '3M' => '${two(d.day)}/${two(d.month)}',
-        '6M' || '1A' => '${two(d.month)}/${two(d.year % 100)}',
+        '6M' || '1A' || 'YTD' => '${two(d.month)}/${two(d.year % 100)}',
         _ => '${d.year}',
       };
     }
@@ -346,13 +575,17 @@ class _PriceChart extends StatelessWidget {
         ),
         borderData: FlBorderData(show: false),
         titlesData: FlTitlesData(
-          leftTitles:
-              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-          topTitles:
-              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          leftTitles: const AxisTitles(
+            sideTitles: SideTitles(showTitles: false),
+          ),
+          topTitles: const AxisTitles(
+            sideTitles: SideTitles(showTitles: false),
+          ),
           rightTitles: AxisTitles(
             sideTitles: SideTitles(
               showTitles: true,
+              minIncluded: false,
+              maxIncluded: false,
               reservedSize: 48,
               interval: yInterval,
               getTitlesWidget: (value, meta) => Padding(
@@ -390,9 +623,7 @@ class _PriceChart extends StatelessWidget {
             getTooltipColor: (_) => colors.surfaceContainerHighest,
             getTooltipItems: (touchedSpots) => touchedSpots.map((s) {
               final i = s.x.round();
-              final d = (i >= 0 && i < points.length)
-                  ? points[i].date
-                  : null;
+              final d = (i >= 0 && i < points.length) ? points[i].date : null;
               final date = d == null
                   ? ''
                   : '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
@@ -460,10 +691,18 @@ class _ScoreCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final value = (score.score ?? 0).clamp(0, 100).toDouble();
-    final signal = score.signal?.toUpperCase();
-    final signalColor = signal == 'BUY'
+    final signal = (score.signal ?? '').trim().toUpperCase();
+    // Le moteur renvoie des signaux français (Achat / Accumuler / Neutre / Alléger).
+    final isBuy = signal == 'ACHAT' || signal == 'BUY';
+    final isAccum = signal == 'ACCUMULER';
+    final isReduce =
+        signal == 'ALLÉGER' ||
+        signal == 'ALLEGER' ||
+        signal == 'VENDRE' ||
+        signal == 'SELL';
+    final signalColor = (isBuy || isAccum)
         ? colors.gain
-        : (signal == 'SELL' ? colors.loss : colors.muted);
+        : (isReduce ? colors.loss : colors.muted);
 
     return _CardSection(
       title: 'Score & Signal',
@@ -485,22 +724,26 @@ class _ScoreCard extends StatelessWidget {
               ),
               Padding(
                 padding: const EdgeInsets.only(left: 4, bottom: 6),
-                child: Text('/ 100',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: colors.muted)),
+                child: Text(
+                  '/ 100',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.muted,
+                  ),
+                ),
               ),
               const Spacer(),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
                   color: signalColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(999),
-                  border:
-                      Border.all(color: signalColor.withValues(alpha: 0.4)),
+                  border: Border.all(color: signalColor.withValues(alpha: 0.4)),
                 ),
                 child: Text(
-                  signal ?? 'NEUTRE',
+                  signal.isEmpty ? 'NEUTRE' : signal,
                   style: theme.textTheme.labelMedium?.copyWith(
                     color: signalColor,
                     fontWeight: FontWeight.w700,
@@ -519,12 +762,45 @@ class _ScoreCard extends StatelessWidget {
               backgroundColor: colors.outline.withValues(alpha: 0.15),
             ),
           ),
+          if (score.technicalBlock != null ||
+              score.fundamentalBlock != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                if (score.technicalBlock != null)
+                  StatChip(
+                    label: 'Bloc technique',
+                    value: formatAmount(score.technicalBlock),
+                  ),
+                if (score.fundamentalBlock != null)
+                  StatChip(
+                    label: 'Bloc fondamental',
+                    value: formatAmount(score.fundamentalBlock),
+                  ),
+              ],
+            ),
+          ],
+          if (score.reasons.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            for (final r in score.reasons.take(4))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Icon(Icons.chevron_right, size: 16, color: colors.muted),
+                    Expanded(child: Text(r, style: theme.textTheme.bodySmall)),
+                  ],
+                ),
+              ),
+          ],
           if (score.day != null) ...<Widget>[
             const SizedBox(height: 8),
             Text(
               'Au ${formatDate(score.day)}',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: colors.muted),
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.muted),
             ),
           ],
         ],
@@ -575,8 +851,9 @@ class _ProfileCard extends StatelessWidget {
         title: 'Profil',
         child: Text(
           'Profil indisponible pour le moment.',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: theme.colorScheme.muted),
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.muted,
+          ),
         ),
       );
     }
@@ -586,8 +863,9 @@ class _ProfileCard extends StatelessWidget {
         title: 'Profil',
         child: Text(
           'Aucune information disponible.',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: theme.colorScheme.muted),
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.muted,
+          ),
         ),
       );
     }
@@ -604,8 +882,9 @@ class _ProfileCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               "Résumé rédigé par l'IA à partir de données publiques.",
-              style: theme.textTheme.labelSmall
-                  ?.copyWith(color: theme.colorScheme.muted),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.muted,
+              ),
             ),
             const SizedBox(height: 12),
           ],
@@ -680,8 +959,9 @@ class _FundamentalsCard extends StatelessWidget {
                 if (market.valorisationMillions != null)
                   StatChip(
                     label: 'Valorisation',
-                    value:
-                        formatCompactFcfa(market.valorisationMillions! * 1e6),
+                    value: formatCompactFcfa(
+                      market.valorisationMillions! * 1e6,
+                    ),
                   ),
               ],
             ),
@@ -748,13 +1028,20 @@ class _TechnicalsCard extends StatelessWidget {
             runSpacing: 8,
             children: <Widget>[
               _SignalCountChip(
-                  count: summary.up, singular: 'haussier', color: colors.gain),
+                count: summary.up,
+                singular: 'haussier',
+                color: colors.gain,
+              ),
               _SignalCountChip(
-                  count: summary.down, singular: 'baissier', color: colors.loss),
+                count: summary.down,
+                singular: 'baissier',
+                color: colors.loss,
+              ),
               _SignalCountChip(
-                  count: summary.neutral,
-                  singular: 'neutre',
-                  color: colors.muted),
+                count: summary.neutral,
+                singular: 'neutre',
+                color: colors.muted,
+              ),
             ],
           ),
           if (summary.groups.isNotEmpty) ...<Widget>[
@@ -770,8 +1057,7 @@ class _TechnicalsCard extends StatelessWidget {
           const SizedBox(height: 10),
           Text(
             'Synthèse calculée à partir des signaux techniques détectés.',
-            style: theme.textTheme.labelSmall
-                ?.copyWith(color: colors.muted),
+            style: theme.textTheme.labelSmall?.copyWith(color: colors.muted),
           ),
         ],
       ),
@@ -819,10 +1105,10 @@ class _SignalCountChip extends StatelessWidget {
       child: Text(
         '$count $label',
         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: color,
-              fontWeight: FontWeight.w700,
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-            ),
+          color: color,
+          fontWeight: FontWeight.w700,
+          fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+        ),
       ),
     );
   }
@@ -852,8 +1138,9 @@ class _LabelValueRow extends StatelessWidget {
             flex: 2,
             child: Text(
               label,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.muted),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.muted,
+              ),
             ),
           ),
           Expanded(
@@ -923,11 +1210,14 @@ class _FicheTable extends StatelessWidget {
     final cellStyle = theme.textTheme.bodySmall?.copyWith(
       fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
     );
-    final borderSide = BorderSide(color: colors.outline.withValues(alpha: 0.15));
+    final borderSide = BorderSide(
+      color: colors.outline.withValues(alpha: 0.15),
+    );
 
     Widget cell(String text, int column, {required bool header}) {
-      final align =
-          numericColumns.contains(column) ? TextAlign.right : TextAlign.left;
+      final align = numericColumns.contains(column)
+          ? TextAlign.right
+          : TextAlign.left;
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
         child: Text(
@@ -956,7 +1246,8 @@ class _FicheTable extends StatelessWidget {
         for (final row in rows)
           TableRow(
             children: <Widget>[
-              for (var c = 0; c < row.length; c++) cell(row[c], c, header: false),
+              for (var c = 0; c < row.length; c++)
+                cell(row[c], c, header: false),
             ],
           ),
       ],
@@ -983,7 +1274,9 @@ class _ShareholdersTable extends StatelessWidget {
         for (final s in shareholders)
           <String>[
             s.name ?? '—',
-            s.pct == null ? '—' : (s.pct!.contains('%') ? s.pct! : '${s.pct} %'),
+            s.pct == null
+                ? '—'
+                : (s.pct!.contains('%') ? s.pct! : '${s.pct} %'),
           ],
       ],
     );
@@ -1008,9 +1301,7 @@ class _PerformanceTable extends StatelessWidget {
             i: const FixedColumnWidth(78),
         },
         headers: <String>['', ...table.years],
-        numericColumns: <int>{
-          for (var i = 1; i <= table.years.length; i++) i,
-        },
+        numericColumns: <int>{for (var i = 1; i <= table.years.length; i++) i},
         rows: <List<String>>[
           for (final row in table.rows)
             <String>[
@@ -1074,9 +1365,7 @@ class _DividendYearsTable extends StatelessWidget {
           <String>[
             d.year?.toString() ?? '—',
             formatAmount(d.montant),
-            d.rendementPct == null
-                ? '—'
-                : '${formatAmount(d.rendementPct)} %',
+            d.rendementPct == null ? '—' : '${formatAmount(d.rendementPct)} %',
           ],
       ],
     );
@@ -1094,13 +1383,19 @@ class _DividendsCard extends StatelessWidget {
     final theme = Theme.of(context);
     Widget body;
     if (detail.dividendsError != null) {
-      body = Text('Dividendes indisponibles pour le moment.',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: theme.colorScheme.muted));
+      body = Text(
+        'Dividendes indisponibles pour le moment.',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.muted,
+        ),
+      );
     } else if (detail.dividends.isEmpty) {
-      body = Text('Aucun dividende récent.',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: theme.colorScheme.muted));
+      body = Text(
+        'Aucun dividende récent.',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.muted,
+        ),
+      );
     } else {
       body = Column(
         children: <Widget>[
@@ -1116,12 +1411,14 @@ class _DividendsCard extends StatelessWidget {
                       children: <Widget>[
                         Text(
                           item.symbol ?? item.company ?? 'Dividende',
-                          style: theme.textTheme.bodyMedium
-                              ?.copyWith(fontWeight: FontWeight.w600),
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           <String>[
+                            if (item.statusLabel != null) item.statusLabel!,
                             if (item.rendement != null)
                               'Rendement ${formatPercent(item.rendement)}',
                             if (item.exDividende != null)
@@ -1129,8 +1426,9 @@ class _DividendsCard extends StatelessWidget {
                             if (item.datePaiement != null)
                               'Paiement ${item.datePaiement}',
                           ].join(' · '),
-                          style: theme.textTheme.bodySmall
-                              ?.copyWith(color: theme.colorScheme.muted),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.muted,
+                          ),
                         ),
                       ],
                     ),
@@ -1154,6 +1452,49 @@ class _DividendsCard extends StatelessWidget {
   }
 }
 
+/// Annonces officielles BRVM du titre (convocations AG, fractionnements, avis).
+class _OfficialEventsCard extends StatelessWidget {
+  const _OfficialEventsCard({required this.events});
+
+  final List<StockNewsItem> events;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return _CardSection(
+      title: 'Annonces officielles',
+      child: Column(
+        children: <Widget>[
+          for (final e in events.take(8))
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(Icons.picture_as_pdf_outlined, color: colors.error),
+              title: Text(
+                e.title ?? 'Annonce',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: e.date != null ? Text(e.date!) : null,
+              onTap: e.url == null
+                  ? null
+                  : () async {
+                      final uri = Uri.tryParse(e.url!);
+                      if (uri == null) return;
+                      try {
+                        await launchUrl(
+                          uri,
+                          mode: LaunchMode.externalApplication,
+                        );
+                      } catch (_) {}
+                    },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Actualités du titre (ouverture du lien dans le navigateur).
 class _NewsCard extends StatelessWidget {
   const _NewsCard({required this.detail});
@@ -1165,20 +1506,28 @@ class _NewsCard extends StatelessWidget {
     final theme = Theme.of(context);
     Widget body;
     if (detail.newsError != null) {
-      body = Text('Actualités indisponibles pour le moment.',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: theme.colorScheme.muted));
+      body = Text(
+        'Actualités indisponibles pour le moment.',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.muted,
+        ),
+      );
     } else if (detail.news.isEmpty) {
-      body = Text('Aucune actualité récente.',
-          style: theme.textTheme.bodyMedium
-              ?.copyWith(color: theme.colorScheme.muted));
+      body = Text(
+        'Aucune actualité récente.',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.muted,
+        ),
+      );
     } else {
       body = Column(
         children: <Widget>[
           for (final item in detail.news)
             InkWell(
               borderRadius: BorderRadius.circular(10),
-              onTap: item.url != null ? () => _openUrl(context, item.url!) : null,
+              onTap: item.url != null
+                  ? () => _openUrl(context, item.url!)
+                  : null,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(
@@ -1192,7 +1541,8 @@ class _NewsCard extends StatelessWidget {
                             Text(
                               item.date!,
                               style: theme.textTheme.labelSmall?.copyWith(
-                                  color: theme.colorScheme.muted),
+                                color: theme.colorScheme.muted,
+                              ),
                             ),
                           Text(
                             item.title ?? 'Actualité',
@@ -1207,7 +1557,8 @@ class _NewsCard extends StatelessWidget {
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.muted),
+                                color: theme.colorScheme.muted,
+                              ),
                             ),
                           ],
                         ],
@@ -1264,8 +1615,8 @@ class _PredictionCard extends StatelessWidget {
     final confidenceText = confidence == null
         ? null
         : confidence <= 1
-            ? formatPercent(confidence * 100)
-            : formatPercent(confidence);
+        ? formatPercent(confidence * 100)
+        : formatPercent(confidence);
 
     return _CardSection(
       title: 'Prévision technique',
@@ -1293,8 +1644,10 @@ class _PredictionCard extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               prediction.technicalConfig!,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: colors.muted, height: 1.5),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.muted,
+                height: 1.5,
+              ),
             ),
           ],
         ],
@@ -1305,11 +1658,15 @@ class _PredictionCard extends StatelessWidget {
   Color _trendColor(String? trend, ColorScheme colors) {
     if (trend == null) return colors.muted;
     final t = trend.toUpperCase();
-    if (t.contains('HAUSSE') || t.contains('UP') || t.contains('BULLISH') ||
+    if (t.contains('HAUSSE') ||
+        t.contains('UP') ||
+        t.contains('BULLISH') ||
         t.contains('RISE')) {
       return colors.gain;
     }
-    if (t.contains('BAISSE') || t.contains('DOWN') || t.contains('BEARISH') ||
+    if (t.contains('BAISSE') ||
+        t.contains('DOWN') ||
+        t.contains('BEARISH') ||
         t.contains('FALL')) {
       return colors.loss;
     }
@@ -1334,13 +1691,15 @@ class _InfoRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Column(
-      crossAxisAlignment:
-          alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      crossAxisAlignment: alignEnd
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
       children: <Widget>[
         Text(
           label,
-          style: theme.textTheme.bodySmall
-              ?.copyWith(color: theme.colorScheme.muted),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.muted,
+          ),
         ),
         const SizedBox(height: 2),
         Text(
@@ -1407,12 +1766,135 @@ class _InlineMessage extends StatelessWidget {
           Text(
             text,
             textAlign: TextAlign.center,
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: colors.muted),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: colors.muted),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Barre d'accès rapide aux sections de la fiche (pilules « ActionChip » dans
+/// l'AppBar, sans ajouter de TabBar ni casser la liste continue de cartes).
+class _JumpBar extends StatelessWidget implements PreferredSizeWidget {
+  const _JumpBar({required this.items, required this.onTap});
+
+  final List<(String, String)> items;
+  final ValueChanged<String> onTap;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(42);
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 42,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
+        itemBuilder: (context, i) {
+          final (id, label) = items[i];
+          return ActionChip(
+            label: Text(label, style: const TextStyle(fontSize: 11.5)),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            onPressed: () => onTap(id),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Grille de cotation 3×3 (ouverture, haut, bas, volume, capitalisation, PER,
+/// plus haut/plus bas 52 semaines, volume moyen 20 jours) façon terminal.
+class _QuoteStatsGridCard extends StatelessWidget {
+  const _QuoteStatsGridCard({required this.stats});
+
+  final QuoteStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    String num(double? v) => v == null ? '—' : formatAmount(v);
+    final rows = <List<(String, String)>>[
+      <(String, String)>[
+        ('Ouv.', num(stats.open)),
+        (
+          'Vol.',
+          stats.volume == null ? '—' : formatCompactAmount(stats.volume),
+        ),
+        ('52s H', num(stats.week52High)),
+      ],
+      <(String, String)>[
+        ('Haut', num(stats.high)),
+        ('Cap.', formatCompactFcfa(stats.capitalisation)),
+        ('52s B', num(stats.week52Low)),
+      ],
+      <(String, String)>[
+        ('Bas', num(stats.low)),
+        ('PER', stats.per == null ? '—' : '${formatAmount(stats.per)}x'),
+        (
+          'V.m(20)',
+          stats.avgVolume20d == null
+              ? '—'
+              : formatCompactAmount(stats.avgVolume20d),
+        ),
+      ],
+    ];
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+        child: Column(
+          children: <Widget>[
+            for (var r = 0; r < rows.length; r++) ...<Widget>[
+              if (r > 0)
+                Divider(
+                  height: 1,
+                  color: colors.outlineVariant.withValues(alpha: 0.5),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: Row(
+                  children: <Widget>[
+                    for (final cell in rows[r])
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              cell.$1,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colors.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              cell.$2,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: const <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

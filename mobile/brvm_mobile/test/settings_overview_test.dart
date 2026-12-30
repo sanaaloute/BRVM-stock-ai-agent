@@ -14,7 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _FakeAuthRepository extends AuthRepository {
   _FakeAuthRepository({required this.user})
-      : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
+    : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
 
   AuthUser user;
   String? lastProfilePassword;
@@ -31,6 +31,7 @@ class _FakeAuthRepository extends AuthRepository {
     String? email,
     String? phone,
     String? currentPassword,
+    String? otpCode,
   }) async {
     lastProfilePassword = currentPassword;
     lastName = name;
@@ -53,6 +54,7 @@ class _FakeAuthRepository extends AuthRepository {
   Future<void> changePassword({
     String? currentPassword,
     required String newPassword,
+    String? otpCode,
   }) async {
     currentGiven = currentPassword;
     newPasswordGiven = newPassword;
@@ -73,7 +75,7 @@ class _FakeAuthRepository extends AuthRepository {
 
 class _FakeSettingsRepository extends SettingsRepository {
   _FakeSettingsRepository()
-      : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
+    : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
 
   @override
   Future<Quota> getQuota() async => const Quota(used: 0, limit: 10);
@@ -81,7 +83,7 @@ class _FakeSettingsRepository extends SettingsRepository {
 
 class _FakePortfolioRepository extends PortfolioRepository {
   _FakePortfolioRepository(this._json)
-      : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
+    : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
 
   final Map<String, dynamic> _json;
 
@@ -130,11 +132,13 @@ Future<void> _pumpScreen(
     ProviderScope(
       overrides: <Override>[
         storageProvider.overrideWithValue(storage),
-        authRepositoryProvider
-            .overrideWithValue(authRepository ?? _FakeAuthRepository(user: user)),
+        authRepositoryProvider.overrideWithValue(
+          authRepository ?? _FakeAuthRepository(user: user),
+        ),
         settingsRepositoryProvider.overrideWithValue(_FakeSettingsRepository()),
-        portfolioRepositoryProvider
-            .overrideWithValue(_FakePortfolioRepository(portfolioJson)),
+        portfolioRepositoryProvider.overrideWithValue(
+          _FakePortfolioRepository(portfolioJson),
+        ),
       ],
       child: const MaterialApp(home: SettingsScreen()),
     ),
@@ -143,8 +147,9 @@ Future<void> _pumpScreen(
 }
 
 void main() {
-  testWidgets('en-tête profil : e-mail en titre (pas de nom), coordonnées',
-      (tester) async {
+  testWidgets('en-tête profil : e-mail en titre (pas de nom), coordonnées', (
+    tester,
+  ) async {
     const user = AuthUser(
       id: 'u1',
       email: 'trader@brvm.ci',
@@ -166,8 +171,9 @@ void main() {
     expect(find.text('Définir un mot de passe'), findsOneWidget);
   });
 
-  testWidgets('en-tête profil : nom choisi + e-mail en gris, mot de passe',
-      (tester) async {
+  testWidgets('en-tête profil : nom choisi + e-mail en gris, mot de passe', (
+    tester,
+  ) async {
     const user = AuthUser(
       id: 'u1',
       email: 'trader@brvm.ci',
@@ -184,8 +190,9 @@ void main() {
     expect(find.text('Changer le mot de passe'), findsOneWidget);
   });
 
-  testWidgets('édition du profil : mot de passe actuel exigé puis enregistré',
-      (tester) async {
+  testWidgets('édition du profil : mot de passe actuel exigé puis enregistré', (
+    tester,
+  ) async {
     const user = AuthUser(
       id: 'u1',
       email: 'trader@brvm.ci',
@@ -236,8 +243,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('changement de mot de passe : confirmation puis succès',
-      (tester) async {
+  testWidgets('changement de mot de passe : confirmation puis succès', (
+    tester,
+  ) async {
     const user = AuthUser(
       id: 'u1',
       email: 'trader@brvm.ci',
@@ -288,9 +296,14 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('carte portefeuille : valeur totale, performance, positions',
-      (tester) async {
-    const user = AuthUser(id: 'u1', email: 'trader@brvm.ci', hasTelegram: false);
+  testWidgets('carte portefeuille : valeur totale, performance, positions', (
+    tester,
+  ) async {
+    const user = AuthUser(
+      id: 'u1',
+      email: 'trader@brvm.ci',
+      hasTelegram: false,
+    );
     await _pumpScreen(tester, user: user, portfolioJson: _richPortfolioJson);
 
     expect(find.text('Portefeuille'), findsOneWidget);
@@ -308,7 +321,11 @@ void main() {
   });
 
   testWidgets('portefeuille vide → état vide explicite', (tester) async {
-    const user = AuthUser(id: 'u1', email: 'trader@brvm.ci', hasTelegram: false);
+    const user = AuthUser(
+      id: 'u1',
+      email: 'trader@brvm.ci',
+      hasTelegram: false,
+    );
     await _pumpScreen(tester, user: user);
 
     expect(find.text('Aucune position pour le moment.'), findsOneWidget);

@@ -75,7 +75,8 @@ def get_richbourse_prediction(symbol: str) -> dict[str, Any]:
 def get_richbourse_dividends(limit: int = 50, symbol: str | None = None) -> dict[str, Any]:
     """
     Get announced dividends from Rich Bourse.
-    Returns {source, url, date_page, items: [{company, symbol, dividende, rendement, ex_dividende, date_paiement}], error?}.
+    Returns {source, url, date_page, meta, items: [{company, symbol, dividende, rendement,
+    ex_dividende, date_paiement, statut, status, status_label}], error?}.
     If symbol is set, filter to that company.
     """
     resolved = resolve_to_symbol(symbol) if symbol else None

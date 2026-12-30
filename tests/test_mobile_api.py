@@ -694,12 +694,12 @@ def test_symbol_detail_aggregates_sections():
     assert client.get("/mobile/v1/market/symbols/XXXX", headers=h).status_code == 404
 
 
-def test_symbol_detail_history_periods():
+def test_symbol_detail_history_periods(monkeypatch):
     from datetime import date
 
     import app.api.mobile as mobile_mod
 
-    mobile_mod._load_history = lambda sym, period: [{"date": "2026-01-02", "price": 100.0}]
+    monkeypatch.setattr(mobile_mod, "_load_history", lambda sym, period: [{"date": "2026-01-02", "price": 100.0}])
     tokens = _auth("hist@example.com")
     r = client.get("/mobile/v1/market/symbols/NTLC?period=ALL", headers=_headers(tokens))
     assert r.json()["history"] == [{"date": "2026-01-02", "price": 100.0}]

@@ -57,3 +57,5 @@ scripts/asc_release.py
 
 # Local design reference screenshots (not for the repo)
 new-design-ref/
+
+app/data/financials/

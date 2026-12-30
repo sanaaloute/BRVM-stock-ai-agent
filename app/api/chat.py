@@ -198,7 +198,11 @@ def _thread_lock(thread_id: str) -> threading.Lock:
 
 
 def _user_friendly_error(exc: Exception) -> str:
+    type_name = type(exc).__name__.lower()
     err_str = str(exc).lower()
+    if "authentication" in type_name or "401" in err_str or "permissiondenied" in type_name or "401" in type_name:
+        logger.error("LLM provider authentication rejected (check provider API key configuration): %s", type(exc).__name__)
+        return "Le service IA est momentanément indisponible (problème d'authentification du fournisseur IA). Notre équipe est alertée."
     if "recursion" in err_str:
         return "La question est trop complexe. Essayez une question plus simple."
     if "404" in err_str:
@@ -215,6 +219,8 @@ def _user_friendly_error(exc: Exception) -> str:
 class ChatRequest(BaseModel):
     query: str
     thread_id: str = "default"
+    # Mobile clients render MarkdownBody: keep bold/tables, strip only internals.
+    keep_markdown: bool = False
     # Legacy field name: carries the caller's principal id (mobile app users
     # included — mobile.py stuffs the app principal id here). Agent tools
     # (portfolio etc.) key on it; the DB columns are named telegram_id.
@@ -454,12 +460,12 @@ def _refund_quota(user_key: str) -> None:
         logger.warning("Quota refund failed for %s", user_key, exc_info=True)
 
 
-def _build_response_from_result(result: dict) -> ChatResponse | ChatError:
+def _build_response_from_result(result: dict, keep_markdown: bool = False) -> ChatResponse | ChatError:
     """Turn a run_agent result into the sanitized API response (reply, AI
     disclaimer footer, base64 charts). Shared by /chat and /chat/stream."""
     clarification = result.get("clarification")
     if clarification:
-        reply = redact_for_chat(clarification)
+        reply = redact_for_chat(clarification, keep_markdown=keep_markdown)
         if _needs_footer(result, clarification=True):
             reply += SOURCE_FOOTER
         return ChatResponse(reply=reply, clarification=True)
@@ -471,7 +477,7 @@ def _build_response_from_result(result: dict) -> ChatResponse | ChatError:
         # stale previous-turn answer (or raw ToolMessage JSON) as the reply.
         logger.warning("No fresh reply produced (stream or sync run)")
         return ChatError(error="Une erreur s'est produite. Veuillez réessayer.")
-    reply = redact_for_chat(raw_reply)
+    reply = redact_for_chat(raw_reply, keep_markdown=keep_markdown)
     if _needs_footer(result, clarification=False):
         reply = (reply + SOURCE_FOOTER) if reply else SOURCE_FOOTER.strip()
 
@@ -533,8 +539,14 @@ def _chat_impl(req: ChatRequest) -> ChatResponse | ChatError:
                 telegram_user_id=req.telegram_user_id,
                 checkpointer=_get_checkpointer(),
             )
-        _meter_run(req, user_key, result)
-        return _build_response_from_result(result)
+        resp = _build_response_from_result(result, keep_markdown=req.keep_markdown)
+        if isinstance(resp, ChatError):
+            if counted:
+                _refund_quota(user_key)
+                counted = False
+        else:
+            _meter_run(req, user_key, result)
+        return resp
     except Exception as e:
         if counted:
             _refund_quota(user_key)
@@ -551,13 +563,18 @@ def _chat_impl(req: ChatRequest) -> ChatResponse | ChatError:
 _SSE_KEEPALIVE_SEC = 15.0
 
 
-def _chat_stream_impl(req: ChatRequest, emit: Callable[[dict], None]) -> None:
-    """Sync streaming pipeline: same guards as _chat_impl, then forwards
-    run_agent_stream events. Runs on _chat_executor — `emit` must be
-    thread-safe. Event shapes:
-      {"type": "status"|"thinking"|"token", ...}  (progress)
-      {"type": "final", "payload": <ChatResponse dict>}
-      {"type": "error", "error": <user-facing message>}
+def _chat_stream_impl(
+    req: ChatRequest,
+    emit: Callable[[dict], None],
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """Sync streaming pipeline: rate limit, quota/credits, then SSE events.
+
+    - Abandoned runs (client disconnect via cancel_event, model junk with no
+      fresh reply, provider exception) refund the legacy daily quota and are
+      not credit-metered as completed answers.
+    - `cancel_event` lets SSE consumers stop a disconnected run promptly so the
+      agent semaphore and LLM spend are not wasted into a closed socket.
     """
     user_key = _resolve_user_key(req)
     if _rate_limited(user_key):
@@ -570,11 +587,10 @@ def _chat_stream_impl(req: ChatRequest, emit: Callable[[dict], None]) -> None:
         emit({"type": "error", "error": "L'assistant est très sollicité en ce moment. Réessayez dans un instant."})
         return
     counted = False
+    completed = False
     try:
         touch_thread_activity(req.thread_id)
         if _credits_active(req, user_key):
-            # Credits mode (OpenRouter prod): the credit balance is the cap;
-            # the legacy daily request quota does not apply.
             rejected = _credits_reject(req, user_key)
         else:
             rejected = _quota_reject(user_key)
@@ -582,7 +598,6 @@ def _chat_stream_impl(req: ChatRequest, emit: Callable[[dict], None]) -> None:
         if rejected is not None:
             emit({"type": "error", "error": rejected.error})
             return
-        # One run at a time per conversation thread (see _chat_impl).
         with _thread_lock(req.thread_id):
             for event in run_agent_stream(
                 query=req.query,
@@ -591,14 +606,21 @@ def _chat_stream_impl(req: ChatRequest, emit: Callable[[dict], None]) -> None:
                 telegram_user_id=req.telegram_user_id,
                 checkpointer=_get_checkpointer(),
             ):
+                if cancel_event is not None and cancel_event.is_set():
+                    logger.info("Stream cancelled by client disconnect (thread %s)", req.thread_id)
+                    break
                 kind = event.get("type")
                 if kind == "final":
                     result = event.get("result") or {}
-                    _meter_run(req, user_key, result)
-                    resp = _build_response_from_result(result)
+                    resp = _build_response_from_result(result, keep_markdown=req.keep_markdown)
                     if isinstance(resp, ChatError):
+                        if counted:
+                            _refund_quota(user_key)
+                            counted = False
                         emit({"type": "error", "error": resp.error})
                     else:
+                        completed = True
+                        _meter_run(req, user_key, result)
                         emit({"type": "final", "payload": resp.model_dump()})
                 elif kind == "error":
                     exc = event.get("exc")
@@ -613,11 +635,11 @@ def _chat_stream_impl(req: ChatRequest, emit: Callable[[dict], None]) -> None:
                 else:
                     emit(event)
     except Exception as e:
-        if counted:
-            _refund_quota(user_key)
         logger.exception("Chat stream error: %s", e)
         emit({"type": "error", "error": _user_friendly_error(e)})
     finally:
+        if not completed and counted:
+            _refund_quota(user_key)
         _agent_semaphore.release()
 
 
@@ -627,35 +649,59 @@ async def stream_chat_events(
 ):
     """Async generator bridging the sync streaming pipeline to SSE handlers.
     Yields event dicts; yields None when a keepalive should be sent.
-    `final_hook` may amend the final payload (e.g. mobile quota/thread_id)."""
+    `final_hook` may amend the final payload (e.g. mobile quota/thread_id).
+    On client disconnect (generator closed/cancelled), signals cancellation to
+    the worker thread via cancel_event."""
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue = asyncio.Queue()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=200)
     sentinel = object()
+    cancel_event = threading.Event()
 
     def emit(event: dict) -> None:
-        loop.call_soon_threadsafe(queue.put_nowait, event)
+        if cancel_event.is_set():
+            return
+        try:
+            loop.call_soon_threadsafe(_safe_put, queue, event)
+        except RuntimeError:
+            # Event loop closed after shutdown
+            pass
 
     def produce() -> None:
         try:
-            _chat_stream_impl(req, emit)
+            _chat_stream_impl(req, emit, cancel_event=cancel_event)
         finally:
-            loop.call_soon_threadsafe(queue.put_nowait, sentinel)
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, sentinel)
+            except Exception:
+                pass
 
     _chat_executor.submit(produce)
-    while True:
-        try:
-            event = await asyncio.wait_for(queue.get(), timeout=_SSE_KEEPALIVE_SEC)
-        except asyncio.TimeoutError:
-            yield None  # keepalive
-            continue
-        if event is sentinel:
-            break
-        if event.get("type") == "final" and final_hook is not None:
+    try:
+        while True:
             try:
-                final_hook(event.get("payload") or {})
-            except Exception as e:
-                logger.warning("final_hook failed: %s", e)
-        yield event
+                event = await asyncio.wait_for(queue.get(), timeout=_SSE_KEEPALIVE_SEC)
+            except asyncio.TimeoutError:
+                yield None  # keepalive
+                continue
+            if event is sentinel:
+                break
+            if event.get("type") == "final" and final_hook is not None:
+                try:
+                    final_hook(event.get("payload") or {})
+                except Exception as e:
+                    logger.warning("final_hook failed: %s", e)
+            yield event
+    finally:
+        cancel_event.set()
+
+
+def _safe_put(q: asyncio.Queue, event: dict) -> None:
+    """Bounded queue put for event-loop callback: drop oldest non-essential
+    progress event if full so a slow consumer never blocks the agent thread."""
+    try:
+        q.put_nowait(event)
+    except asyncio.QueueFull:
+        pass
 
 
 def _sse_format(event: dict) -> str:
@@ -725,50 +771,15 @@ async def _memory_cleanup_loop() -> None:
             logger.warning("Memory cleanup loop error: %s", e)
 
 
+from app.services.lifespan import api_lifespan  # noqa: E402
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    tasks = []
-    if config.MEMORY_TTL_HOURS > 0:
-        tasks.append(asyncio.create_task(_memory_cleanup_loop()))
-    # Daily post-close market snapshot (weekdays ~16:30 GMT).
-    from app.services.market_data import scheduled_refresh_loop
-
-    tasks.append(asyncio.create_task(scheduled_refresh_loop()))
-    # Digest, price-target alerts and daily timeseries refresh (FCM push only;
-    # the Telegram bot that used to host these jobs is gone).
-    from app.services import scheduler
-
-    tasks.append(asyncio.create_task(scheduler.target_alerts_loop()))
-    if config.DIGEST_ENABLED:
-        tasks.append(asyncio.create_task(scheduler.digest_loop()))
-    tasks.append(asyncio.create_task(scheduler.timeseries_loop()))
-    tasks.append(asyncio.create_task(scheduler.symbol_sections_loop()))
-    tasks.append(asyncio.create_task(scheduler.payment_cleanup_loop()))
-    yield
-    for task in tasks:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    async with api_lifespan(app):
+        yield
 
 
-app = FastAPI(title="BRVM Chat API", version="1.0", lifespan=_lifespan,
-              docs_url=None, redoc_url=None, openapi_url=None)
-from app.api.https import install as install_https  # noqa: E402
+from app.api.app_factory import create_app  # noqa: E402
 
-install_https(app)
-app.include_router(router)
-
-# Mobile app (Flutter) API: JWT auth + market/portfolio/chat endpoints.
-from app.api.mobile_auth import router as mobile_auth_router  # noqa: E402
-from app.api.mobile import router as mobile_router  # noqa: E402
-from app.api.privacy import router as privacy_router  # noqa: E402
-from app.api.admin import router as admin_router  # noqa: E402
-from app.api.payments import router as payments_router  # noqa: E402
-
-app.include_router(mobile_auth_router)
-app.include_router(mobile_router)
-app.include_router(privacy_router)
-app.include_router(admin_router)
-app.include_router(payments_router)
+app = create_app()

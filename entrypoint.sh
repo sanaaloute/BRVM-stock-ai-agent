@@ -68,6 +68,19 @@ fi
         || echo "[entrypoint] WARNING: company details fetch failed (non-fatal)."
     fi
   fi
+  # Financial statements & quant cache (pro.sikafinance /finance + /quant): feeds
+  # fair-value estimation, ratios, sector comparison and financial tables.
+  # scripts/run_financials_fetch is flock-guarded internally, so it never
+  # overlaps with the API's financials_refresh_loop.
+  FIN_DIR="$DATA_DIR/financials"
+  FIN_DAYS="${FINANCIALS_REFRESH_DAYS:-7}"
+  if [ "${SIKA_FINANCIALS_ENABLED:-true}" != "false" ]; then
+    if [ -z "$(find "$FIN_DIR" -maxdepth 1 -name '*.json' -mtime -"$FIN_DAYS" 2>/dev/null | head -1)" ]; then
+      echo "[entrypoint] financials cache missing or older than ${FIN_DAYS}d - fetching (best effort, background)..."
+      BOT_DATA_DIR="$DATA_DIR" python -m scripts.run_financials_fetch \
+        || echo "[entrypoint] WARNING: financials fetch failed (non-fatal)."
+    fi
+  fi
 ) &
 
 exec "$@"

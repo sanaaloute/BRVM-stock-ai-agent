@@ -243,8 +243,10 @@ class _PortfolioAllocationChartState extends State<PortfolioAllocationChart> {
         positionsCount: rest.fold<int>(0, (sum, g) => sum + g.positionsCount),
         quantity: rest.fold<double>(0, (sum, g) => sum + g.quantity),
         totalCostFcfa: rest.fold<double>(0, (sum, g) => sum + g.totalCostFcfa),
-        currentValueFcfa:
-            rest.fold<double>(0, (sum, g) => sum + g.currentValueFcfa),
+        currentValueFcfa: rest.fold<double>(
+          0,
+          (sum, g) => sum + g.currentValueFcfa,
+        ),
         gainLossFcfa: rest.fold<double>(0, (sum, g) => sum + g.gainLossFcfa),
         dividendsFcfa: rest.fold<double>(0, (sum, g) => sum + g.dividendsFcfa),
       ),
@@ -256,8 +258,10 @@ class _PortfolioAllocationChartState extends State<PortfolioAllocationChart> {
 
   Widget _buildContent(ThemeData theme) {
     final allGroups = _groups;
-    final total =
-        allGroups.fold<double>(0, (sum, group) => sum + _valueOf(group));
+    final total = allGroups.fold<double>(
+      0,
+      (sum, group) => sum + _valueOf(group),
+    );
     if (total <= 0) {
       return Text(
         _metric == _AllocationMetric.value
@@ -274,8 +278,7 @@ class _PortfolioAllocationChartState extends State<PortfolioAllocationChart> {
         if (_valueOf(groups[i]) > 0)
           PieChartSectionData(
             value: _valueOf(groups[i]),
-            title:
-                '${(_valueOf(groups[i]) / total * 100).toStringAsFixed(0)}%',
+            title: '${(_valueOf(groups[i]) / total * 100).toStringAsFixed(0)}%',
             color: _colorFor(i, groups[i]),
             titleStyle: const TextStyle(
               color: Colors.white,

@@ -124,6 +124,8 @@ class PortfolioSummary {
     this.totalGainLossPct,
     this.positionsCount,
     this.lotsCount,
+    this.gainLossTodayFcfa,
+    this.gainLossTodayPct,
   });
 
   factory PortfolioSummary.fromJson(Map<String, dynamic> json) =>
@@ -137,6 +139,8 @@ class PortfolioSummary {
         totalGainLossPct: asDouble(json['total_gain_loss_pct']),
         positionsCount: asInt(json['positions_count']),
         lotsCount: asInt(json['lots_count']),
+        gainLossTodayFcfa: asDouble(json['gain_loss_today_fcfa']),
+        gainLossTodayPct: asDouble(json['gain_loss_today_pct']),
       );
 
   final double? totalCostFcfa;
@@ -148,6 +152,8 @@ class PortfolioSummary {
   final double? totalGainLossPct;
   final int? positionsCount;
   final int? lotsCount;
+  final double? gainLossTodayFcfa;
+  final double? gainLossTodayPct;
 }
 
 class SgiSummary {
@@ -189,6 +195,7 @@ class PortfolioData {
     required this.positions,
     required this.sgiBreakdown,
     this.dividends = const <DividendEntry>[],
+    this.analytics,
   });
 
   factory PortfolioData.fromJson(Map<String, dynamic> json) => PortfolioData(
@@ -202,12 +209,73 @@ class PortfolioData {
     dividends: asMapList(
       json['dividends'],
     ).map(DividendEntry.fromJson).where((d) => d.symbol.isNotEmpty).toList(),
+    analytics: json['analytics'] is Map && asMap(json['analytics']).isNotEmpty
+        ? PortfolioAnalytics.fromJson(asMap(json['analytics']))
+        : null,
   );
 
   final PortfolioSummary summary;
   final List<Position> positions;
   final List<SgiSummary> sgiBreakdown;
   final List<DividendEntry> dividends;
+  final PortfolioAnalytics? analytics;
+}
+
+class SectorWeight {
+  const SectorWeight({
+    required this.sector,
+    this.weightPct = 0,
+    this.valueFcfa = 0,
+  });
+
+  factory SectorWeight.fromJson(Map<String, dynamic> json) => SectorWeight(
+    sector: asString(json['sector']) ?? 'Autre',
+    weightPct: asDouble(json['weight_pct']) ?? 0,
+    valueFcfa: asDouble(json['value_fcfa']) ?? 0,
+  );
+
+  final String sector;
+  final double weightPct;
+  final double valueFcfa;
+}
+
+class PortfolioAnalytics {
+  const PortfolioAnalytics({
+    this.sectorBreakdown = const <SectorWeight>[],
+    this.topPositionSymbol,
+    this.top1WeightPct,
+    this.top3WeightPct,
+    this.concentrationLabel,
+    this.estAnnualDividendsFcfa,
+    this.estDividendYieldPct,
+    this.weightedPer,
+    this.weightedBeta,
+  });
+
+  factory PortfolioAnalytics.fromJson(Map<String, dynamic> json) =>
+      PortfolioAnalytics(
+        sectorBreakdown: asMapList(
+          json['sector_breakdown'],
+        ).map(SectorWeight.fromJson).toList(),
+        topPositionSymbol: asString(json['top_position_symbol']),
+        top1WeightPct: asDouble(json['top1_weight_pct']),
+        top3WeightPct: asDouble(json['top3_weight_pct']),
+        concentrationLabel: asString(json['concentration_label']),
+        estAnnualDividendsFcfa: asDouble(json['est_annual_dividends_fcfa']),
+        estDividendYieldPct: asDouble(json['est_dividend_yield_pct']),
+        weightedPer: asDouble(json['weighted_per']),
+        weightedBeta: asDouble(json['weighted_beta']),
+      );
+
+  final List<SectorWeight> sectorBreakdown;
+  final String? topPositionSymbol;
+  final double? top1WeightPct;
+  final double? top3WeightPct;
+  final String? concentrationLabel;
+  final double? estAnnualDividendsFcfa;
+  final double? estDividendYieldPct;
+  final double? weightedPer;
+  final double? weightedBeta;
 }
 
 class SgiTransaction {

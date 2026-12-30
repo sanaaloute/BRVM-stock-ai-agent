@@ -126,6 +126,92 @@ async def timeseries_loop() -> None:
         await asyncio.sleep(DAILY_INTERVAL_SEC)
 
 
+async def financials_refresh_loop() -> None:
+    """Bootstrap then periodically refresh cached financial statements.
+
+    Runs scripts.run_financials_fetch as a child process (non-blocking on the
+    event loop, flock-guarded against the entrypoint bootstrap and other API
+    workers). The script itself skips entries fresher than
+    SIKA_FINANCIALS_REFRESH_DAYS, so frequent checks are cheap no-ops once warm.
+    """
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    last_attempt = 0.0
+    while True:
+        try:
+            if not getattr(config, "SIKA_FINANCIALS_ENABLED", True):
+                await asyncio.sleep(3600)
+                continue
+            now = asyncio.get_running_loop().time()
+            from app.utils.brvm_companies import get_valid_symbols
+            from app.scrapers.sikafinance_financials import financials_is_fresh, load_financials
+
+            syms = sorted(get_valid_symbols())
+            stale = sum(1 for s in syms if not financials_is_fresh(load_financials(s)))
+            due_first = last_attempt == 0.0 and stale > 0
+            due_periodic = (now - last_attempt) >= 20 * 3600 and stale > 0
+            if due_first or due_periodic:
+                last_attempt = now
+                logger.info("Financials cache refresh starting (%d/%d symbols stale).", stale, len(syms))
+                proc = await asyncio.create_subprocess_exec(
+                    sys.executable, "-m", "scripts.run_financials_fetch",
+                    cwd=str(root),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=1800)
+                tail = (out or b"").decode("utf-8", errors="replace").strip().splitlines()[-3:]
+                logger.info("Financials cache refresh done (rc=%s): %s", proc.returncode, tail)
+        except asyncio.CancelledError:
+            break
+        except asyncio.TimeoutError:
+            logger.warning("Financials refresh timed out after 30 min.")
+        except Exception as e:
+            logger.warning("Financials refresh loop error: %s", e)
+        await asyncio.sleep(1800)
+
+
+async def presentation_prewarm_loop() -> None:
+    """Pre-generate LLM presentation rewrites ahead of user requests so the
+    stock detail endpoint never has to call an LLM inline.
+
+    Runs in a worker thread (never blocks the event loop), bounded batch size
+    per pass, and sleeps longer when nothing is missing or all attempts fail.
+    """
+    from app.services import company_profile
+
+    await asyncio.sleep(90)
+    while True:
+        try:
+            done = await asyncio.to_thread(company_profile.prewarm_presentations, None, 12)
+            if done:
+                logger.info("Prewarmed %d company presentations.", done)
+            await asyncio.sleep(600 if done else 1800)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning("Presentation prewarm loop error: %s", e)
+            await asyncio.sleep(1800)
+
+
+async def sections_startup_warm_task() -> None:
+    """One-off warm of the per-symbol sections store after boot when the
+    on-disk cache is cold (so fiche sections serve from store instead of
+    triggering per-request scrapes)."""
+    await asyncio.sleep(20)
+    try:
+        from app.services import symbol_sections
+
+        stats = await asyncio.to_thread(symbol_sections.refresh_all)
+        logger.info("Startup symbol sections warm complete: %s", stats)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.warning("Startup symbol sections warm failed: %s", e)
+
+
 async def payment_cleanup_loop() -> None:
     """Once at startup, then every 24h: cancel abandoned pending purchases
     (checkout never completed — the YengaPay session expires long before)."""

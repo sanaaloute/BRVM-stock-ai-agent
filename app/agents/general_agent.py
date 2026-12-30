@@ -48,7 +48,7 @@ def create_general_node(model: str):
             if not (isinstance(m, AIMessage) and "[NLU]" in str(getattr(m, "content", "") or ""))
         ]
         llm = get_agent_llm("general", model=model)
-        reply = llm.invoke([SystemMessage(content=_general_system())] + messages)
+        reply = llm.invoke([SystemMessage(content=_general_system())] + messages, config=config)
         content = reply.content if hasattr(reply, "content") else str(reply)
         out_messages = list(state.get("messages") or []) + [AIMessage(content=content)]
         return {

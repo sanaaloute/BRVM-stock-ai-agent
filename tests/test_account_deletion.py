@@ -131,6 +131,15 @@ def _seed_all(user: dict) -> list[str]:
             id=f"pay-{uid}", principal_id=pid, reference=f"brvm-test-{uid}",
             tier_target="pro", amount_xof=4000,
         ))
+        s.add(models.PortfolioAccount(telegram_id=pid, name="Principal", is_virtual=0))
+        s.add(models.PortfolioTransaction(
+            telegram_id=pid, portfolio_name="Principal", side="deposit",
+            amount=100000.0, tx_date="2026-01-10",
+        ))
+        s.add(models.Notification(
+            telegram_id=pid, kind="alert", title="Alerte test", body="Cours atteint",
+            symbol="NTLC",
+        ))
     return thread_ids
 
 
@@ -151,6 +160,9 @@ def _counts(user: dict) -> dict[str, int]:
             "portfolio": n(models.Portfolio, models.Portfolio.telegram_id == pid),
             "portfolio_imports": n(models.PortfolioImport, models.PortfolioImport.telegram_id == pid),
             "portfolio_dividends": n(models.PortfolioDividend, models.PortfolioDividend.telegram_id == pid),
+            "portfolio_accounts": n(models.PortfolioAccount, models.PortfolioAccount.telegram_id == pid),
+            "portfolio_transactions": n(models.PortfolioTransaction, models.PortfolioTransaction.telegram_id == pid),
+            "notifications": n(models.Notification, models.Notification.telegram_id == pid),
             "payments": n(models.Payment, models.Payment.principal_id == pid),
             "tracking": n(models.Tracking, models.Tracking.telegram_id == pid),
             "target_alerts": n(models.TargetAlert, models.TargetAlert.telegram_id == pid),

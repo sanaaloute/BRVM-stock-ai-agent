@@ -6,18 +6,22 @@ import 'package:go_router/go_router.dart';
 import '../../core/format.dart';
 import '../../core/ui.dart';
 import '../../core/widgets/company_logo.dart';
+import '../../core/info_sheet.dart';
 import '../market/market_models.dart';
 import '../market/market_providers.dart';
 import 'portfolio_allocation_chart.dart';
 import 'portfolio_chart.dart';
 import 'portfolio_models.dart';
 import 'portfolio_providers.dart';
+import 'portfolio_pro_tabs.dart';
 
 /// Ouvre l'assistant d'import pleine page et affiche le résultat au retour.
 Future<void> _startImport(BuildContext context) async {
   final message = await context.push<String>('/portefeuille/importer');
   if (message != null && context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 }
 
@@ -120,6 +124,15 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
   final _searchController = TextEditingController();
   _PositionFilter _filter = _PositionFilter.all;
   _PortfolioTab _tab = _PortfolioTab.positions;
+  int _sectionIndex = 0;
+
+  static const _sectionLabels = <String>[
+    'Portefeuille',
+    'Analyse IA',
+    'Performance',
+    'Objectif',
+    'Transactions',
+  ];
 
   @override
   void dispose() {
@@ -129,11 +142,63 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final hidden = ref.watch(hidePortfolioAmountsProvider);
     final portfolio = ref.watch(portfolioProvider);
     return Scaffold(
       appBar: KoraAppBar(
-        title: const Text('Portefeuille'),
+        title: PopupMenuButton<int>(
+          key: const Key('portfolio-section-menu'),
+          tooltip: 'Changer de vue du portefeuille',
+          onSelected: (v) => setState(() => _sectionIndex = v),
+          itemBuilder: (context) => <PopupMenuEntry<int>>[
+            for (var i = 0; i < _sectionLabels.length; i++)
+              PopupMenuItem<int>(
+                value: i,
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      i == _sectionIndex ? Icons.check : Icons.circle_outlined,
+                      size: 16,
+                      color: i == _sectionIndex
+                          ? Theme.of(context).colorScheme.primary
+                          : Colors.transparent,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(_sectionLabels[i]),
+                  ],
+                ),
+              ),
+          ],
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Flexible(
+                child: Text(
+                  _sectionIndex == 0
+                      ? 'Portefeuille'
+                      : _sectionLabels[_sectionIndex],
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              const Icon(Icons.keyboard_arrow_down, size: 20),
+            ],
+          ),
+        ),
         actions: <Widget>[
+          IconButton(
+            tooltip: hidden ? 'Afficher les montants' : 'Masquer les montants',
+            onPressed: () =>
+                ref.read(hidePortfolioAmountsProvider.notifier).state = !hidden,
+            icon: Icon(
+              hidden
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+            ),
+          ),
           const _SgiFilterDropdown(),
           IconButton(
             tooltip: 'Importer un document SGI',
@@ -147,50 +212,74 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
           ),
         ],
       ),
-      body: portfolio.when(
-        loading: () => const LoadingView(),
-        error: (error, _) => ErrorView(
-          message: 'Impossible de charger votre portefeuille.\n$error',
-          onRetry: () => ref.invalidate(portfolioProvider),
-        ),
-        data: (data) {
-          final query = normalizeForSearch(_searchController.text.trim());
-          final visible = data.positions.where((position) {
-            if (_filter == _PositionFilter.gain &&
-                (position.gainLossPct ?? 0) <= 0) {
-              return false;
-            }
-            if (_filter == _PositionFilter.loss &&
-                (position.gainLossPct ?? 0) >= 0) {
-              return false;
-            }
-            if (query.isEmpty) return true;
-            return normalizeForSearch(position.symbol).contains(query) ||
-                normalizeForSearch(position.sgi).contains(query);
-          }).toList();
-          final visibleDividends = data.dividends.where((dividend) {
-            if (query.isEmpty) return true;
-            return normalizeForSearch(dividend.symbol).contains(query) ||
-                normalizeForSearch(dividend.sgi).contains(query);
-          }).toList();
-          return RefreshIndicator(
-            onRefresh: () async => ref.invalidate(portfolioProvider),
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(16),
-              children: <Widget>[
-                _SummaryCard(summary: data.summary),
-                const SizedBox(height: 16),
-                const PortfolioHistoryChart(),
-                const SizedBox(height: 16),
-                PortfolioAllocationChart(data: data),
-                const SizedBox(height: 16),
-                _buildHoldingsCard(data, visible, visibleDividends),
-              ],
-            ),
-          );
-        },
-      ),
+      body: _sectionIndex == 0
+          ? portfolio.when(
+              skipLoadingOnReload: true,
+              loading: () => const LoadingView(),
+              error: (error, _) => ErrorView(
+                message: 'Impossible de charger votre portefeuille.\n$error',
+                onRetry: () => ref.invalidate(portfolioProvider),
+              ),
+              data: (data) {
+                final query = normalizeForSearch(_searchController.text.trim());
+                final visible = data.positions.where((position) {
+                  if (_filter == _PositionFilter.gain &&
+                      (position.gainLossPct ?? 0) <= 0) {
+                    return false;
+                  }
+                  if (_filter == _PositionFilter.loss &&
+                      (position.gainLossPct ?? 0) >= 0) {
+                    return false;
+                  }
+                  if (query.isEmpty) return true;
+                  return normalizeForSearch(position.symbol).contains(query) ||
+                      normalizeForSearch(position.sgi).contains(query);
+                }).toList();
+                final visibleDividends = data.dividends.where((dividend) {
+                  if (query.isEmpty) return true;
+                  return normalizeForSearch(dividend.symbol).contains(query) ||
+                      normalizeForSearch(dividend.sgi).contains(query);
+                }).toList();
+                return RefreshIndicator(
+                  onRefresh: () async => ref.invalidate(portfolioProvider),
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(16),
+                    children: <Widget>[
+                      _SummaryCard(summary: data.summary, hidden: hidden),
+                      const SizedBox(height: 16),
+                      const PortfolioHistoryChart(),
+                      const SizedBox(height: 16),
+                      PortfolioAllocationChart(data: data),
+                      if (data.analytics != null &&
+                          data
+                              .analytics!
+                              .sectorBreakdown
+                              .isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 16),
+                        _PortfolioAnalyticsCard(
+                          analytics: data.analytics!,
+                          hidden: hidden,
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      _buildHoldingsCard(data, visible, visibleDividends),
+                    ],
+                  ),
+                );
+              },
+            )
+          : switch (_sectionIndex) {
+              1 => const ProPortfolioTabScaffold(child: PortfolioAiScoreTab()),
+              2 => const ProPortfolioTabScaffold(
+                child: PortfolioPerformanceTab(),
+              ),
+              3 => const ProPortfolioTabScaffold(child: PortfolioGoalTab()),
+              4 => const ProPortfolioTabScaffold(
+                child: PortfolioTransactionsTab(),
+              ),
+              _ => const SizedBox.shrink(),
+            },
     );
   }
 
@@ -207,8 +296,9 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
       children: <Widget>[
         Text(
           'Titres détenus',
-          style: theme.textTheme.titleMedium
-              ?.copyWith(fontWeight: FontWeight.w600),
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
         ),
         const SizedBox(height: 12),
         SegmentedButton<_PortfolioTab>(
@@ -321,9 +411,7 @@ class _PortfolioScreenState extends ConsumerState<PortfolioScreen> {
       ];
     }
     return <Widget>[
-      ...visibleDividends.map(
-        (dividend) => _DividendCard(dividend: dividend),
-      ),
+      ...visibleDividends.map((dividend) => _DividendCard(dividend: dividend)),
     ];
   }
 }
@@ -344,9 +432,9 @@ class _CouponBadge extends StatelessWidget {
       ),
       child: Text(
         'Coupon',
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          color: colors.muted,
-        ),
+        style: Theme.of(
+          context,
+        ).textTheme.labelSmall?.copyWith(color: colors.muted),
       ),
     );
   }
@@ -383,7 +471,8 @@ class _SgiFilterDropdown extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final selected = ref.watch(portfolioSgiFilterProvider);
-    final breakdown = ref.watch(portfolioProvider).valueOrNull?.sgiBreakdown ??
+    final breakdown =
+        ref.watch(portfolioProvider).valueOrNull?.sgiBreakdown ??
         const <SgiSummary>[];
     final brokers = _sortedBrokers(
       breakdown.map(
@@ -401,10 +490,9 @@ class _SgiFilterDropdown extends ConsumerWidget {
       children: <Widget>[
         Text(
           'SGI',
-          style: Theme.of(context)
-              .textTheme
-              .bodySmall
-              ?.copyWith(color: Theme.of(context).colorScheme.muted),
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Theme.of(context).colorScheme.muted,
+          ),
         ),
         const SizedBox(width: 4),
         DropdownButtonHideUnderline(
@@ -461,9 +549,10 @@ class _ShortBrokerLabel extends StatelessWidget {
 }
 
 class _SummaryCard extends StatelessWidget {
-  const _SummaryCard({required this.summary});
+  const _SummaryCard({required this.summary, this.hidden = false});
 
   final PortfolioSummary summary;
+  final bool hidden;
 
   @override
   Widget build(BuildContext context) {
@@ -544,10 +633,16 @@ class _SummaryCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 12),
-              PriceText(
-                summary.totalValueFcfa,
-                style: theme.textTheme.headlineSmall,
-              ),
+              if (hidden)
+                Text(
+                  '••••••',
+                  style: priceTextStyle(theme.textTheme.headlineSmall, colors),
+                )
+              else
+                PriceText(
+                  summary.totalValueFcfa,
+                  style: theme.textTheme.headlineSmall,
+                ),
               const SizedBox(height: 20),
               Container(
                 width: double.infinity,
@@ -568,12 +663,12 @@ class _SummaryCard extends StatelessWidget {
                             style: theme.textTheme.labelLarge,
                           ),
                         ),
-                        VariationChip(summary.totalGainLossPct),
+                        if (!hidden) VariationChip(summary.totalGainLossPct),
                       ],
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      formatSignedFcfa(total),
+                      hidden ? '••••••' : formatSignedFcfa(total),
                       style: theme.textTheme.titleLarge?.copyWith(
                         color: totalColor,
                         fontWeight: FontWeight.bold,
@@ -596,21 +691,22 @@ class _SummaryCard extends StatelessWidget {
               _SummaryMetricRow(
                 icon: Icons.shopping_bag_outlined,
                 label: 'Coût d’achat',
-                value: formatFcfa(summary.totalCostFcfa),
+                value: hidden ? '••••••' : formatFcfa(summary.totalCostFcfa),
               ),
               const SizedBox(height: 8),
               _SummaryMetricRow(
                 icon: Icons.show_chart,
                 label: 'Gain/Perte latent(e)',
-                value:
-                    '${formatSignedFcfa(latent)} (${formatPercent(summary.gainLossPct)})',
+                value: hidden
+                    ? '••••••'
+                    : '${formatSignedFcfa(latent)} (${formatPercent(summary.gainLossPct)})',
                 color: latentColor,
               ),
               const SizedBox(height: 8),
               _SummaryMetricRow(
                 icon: Icons.payments_outlined,
                 label: 'Dividendes perçus',
-                value: formatFcfa(summary.dividendsFcfa),
+                value: hidden ? '••••••' : formatFcfa(summary.dividendsFcfa),
                 color: colors.tertiary,
               ),
               const SizedBox(height: 8),
@@ -619,8 +715,155 @@ class _SummaryCard extends StatelessWidget {
                 label: 'Positions',
                 value: '${summary.positionsCount ?? '—'}',
               ),
+              const SizedBox(height: 8),
+              _SummaryMetricRow(
+                icon: Icons.today_outlined,
+                label: 'Performance du jour',
+                value: hidden
+                    ? '••••••'
+                    : '${formatSignedFcfa(summary.gainLossTodayFcfa)} (${formatPercent(summary.gainLossTodayPct)})',
+                color: (summary.gainLossTodayFcfa ?? 0) >= 0
+                    ? colors.gain
+                    : colors.loss,
+              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Carte d'analyse de diversification, concentration et rendement de dividendes.
+class _PortfolioAnalyticsCard extends StatelessWidget {
+  const _PortfolioAnalyticsCard({required this.analytics, this.hidden = false});
+
+  final PortfolioAnalytics analytics;
+  final bool hidden;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final a = analytics;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'Diversification & rendement',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Comprendre ces indicateurs',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.help_outline, size: 18, color: colors.muted),
+                  onPressed: () => showInfoSheet(
+                    context,
+                    title: 'Diversification et risque du portefeuille',
+                    body:
+                        '• Concentration : poids de votre plus grosse ligne (top 1) et de vos 3 plus grosses '
+                        'lignes (top 3). Au-delà de 35 % sur un titre ou 75 % sur trois, le risque spécifique est élevé.\n\n'
+                        '• Rendement dividende estimé : dividendes annuels théoriques des titres détenus '
+                        '(dernier dividende publié × quantité) rapportés à la valeur actuelle du portefeuille. '
+                        'Il diffère des dividendes effectivement perçus et n’est pas garanti.',
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                if (a.concentrationLabel != null)
+                  StatChip(
+                    label: 'Profil de concentration',
+                    value: a.concentrationLabel!,
+                  ),
+                if (a.top1WeightPct != null)
+                  StatChip(
+                    label: 'Poids 1re ligne',
+                    value:
+                        '${formatAmount(a.top1WeightPct)} %${a.topPositionSymbol != null ? ' (${a.topPositionSymbol})' : ''}',
+                  ),
+                if (a.estDividendYieldPct != null)
+                  StatChip(
+                    label: 'Rendement div. estimé',
+                    value: hidden
+                        ? '•••'
+                        : '${formatAmount(a.estDividendYieldPct)} %',
+                  ),
+                if (!hidden && (a.estAnnualDividendsFcfa ?? 0) > 0)
+                  StatChip(
+                    label: 'Dividendes annuels visés',
+                    value: '~${formatCompactFcfa(a.estAnnualDividendsFcfa)}',
+                  ),
+              ],
+            ),
+            if (a.sectorBreakdown.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 14),
+              Text(
+                'Répartition sectorielle',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final s in a.sectorBreakdown.take(6))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              s.sector,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                          Text(
+                            '${formatAmount(s.weightPct)} %',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: const <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: (s.weightPct / 100).clamp(0.0, 1.0),
+                          minHeight: 6,
+                          color: colors.primary,
+                          backgroundColor: colors.outlineVariant.withValues(
+                            alpha: 0.4,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ],
         ),
       ),
     );
@@ -709,8 +952,8 @@ class _PositionCardState extends ConsumerState<_PositionCard> {
     // Sigle du SGI (ex. « BCS » pour BOA Capital Securities) : affiché en
     // bout de ligne d'achat, la ligne de sous-titre portant désormais le nom
     // de la société.
-    final brokers = ref.watch(brokersProvider).valueOrNull ??
-        const <BrokerEntry>[];
+    final brokers =
+        ref.watch(brokersProvider).valueOrNull ?? const <BrokerEntry>[];
     final sgiSigle = resolveBrokerSigle(position.sgi, brokers);
     final subtitle = (position.companyName ?? '').trim();
     return Card(
@@ -727,9 +970,11 @@ class _PositionCardState extends ConsumerState<_PositionCard> {
                   // Logo société (action) ou icône banque teintée
                   // (obligation) ; un tap ouvre la fiche du titre.
                   GestureDetector(
-                    onTap: () => context.push(isBond
-                        ? '/marche/obligation/${position.symbol}'
-                        : '/marche/symbol/${position.symbol}'),
+                    onTap: () => context.push(
+                      isBond
+                          ? '/marche/obligation/${position.symbol}'
+                          : '/marche/symbol/${position.symbol}',
+                    ),
                     child: isBond
                         ? Container(
                             width: 42,
@@ -753,8 +998,9 @@ class _PositionCardState extends ConsumerState<_PositionCard> {
                       children: <Widget>[
                         Text(
                           position.symbol,
-                          style: theme.textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w700),
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -786,8 +1032,10 @@ class _PositionCardState extends ConsumerState<_PositionCard> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: <Widget>[
-                      PriceText(position.currentPrice,
-                          style: theme.textTheme.titleSmall),
+                      PriceText(
+                        position.currentPrice,
+                        style: theme.textTheme.titleSmall,
+                      ),
                       const SizedBox(height: 4),
                       VariationChip(position.gainLossPct),
                       const SizedBox(height: 4),
@@ -1118,7 +1366,8 @@ class _EditLotDialogState extends ConsumerState<_EditLotDialog> {
                 // La valeur courante doit toujours figurer dans les items,
                 // même si la liste des courtiers n'est pas encore chargée —
                 // sinon le DropdownButtonFormField lève une assertion.
-                final missingCurrent = _sgi != 'Non affecté' &&
+                final missingCurrent =
+                    _sgi != 'Non affecté' &&
                     brokers.every((broker) => broker.name != _sgi);
                 return DropdownButtonFormField<String>(
                   initialValue: _sgi,
@@ -1144,10 +1393,7 @@ class _EditLotDialogState extends ConsumerState<_EditLotDialog> {
                         child: _SgiOption(broker: broker),
                       ),
                     if (missingCurrent)
-                      DropdownMenuItem<String>(
-                        value: _sgi,
-                        child: Text(_sgi),
-                      ),
+                      DropdownMenuItem<String>(value: _sgi, child: Text(_sgi)),
                   ],
                   onChanged: (value) =>
                       setState(() => _sgi = value ?? 'Non affecté'),
@@ -1325,11 +1571,7 @@ class _DividendCard extends ConsumerWidget {
             ),
             IconButton(
               tooltip: 'Supprimer le dividende',
-              icon: Icon(
-                Icons.delete_outline,
-                size: 18,
-                color: colors.loss,
-              ),
+              icon: Icon(Icons.delete_outline, size: 18, color: colors.loss),
               onPressed: () => _confirmDelete(context, ref),
             ),
           ],
@@ -1350,9 +1592,7 @@ class _DividendCard extends ConsumerWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Supprimer ce dividende ?'),
-        content: const Text(
-          'Ce dividende sera retiré de votre portefeuille.',
-        ),
+        content: const Text('Ce dividende sera retiré de votre portefeuille.'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -1475,7 +1715,8 @@ class _EditDividendDialogState extends ConsumerState<_EditDividendDialog> {
                 // La valeur courante doit toujours figurer dans les items,
                 // même si la liste des courtiers n'est pas encore chargée —
                 // sinon le DropdownButtonFormField lève une assertion.
-                final missingCurrent = _sgi != 'Non affecté' &&
+                final missingCurrent =
+                    _sgi != 'Non affecté' &&
                     brokers.every((broker) => broker.name != _sgi);
                 return DropdownButtonFormField<String>(
                   initialValue: _sgi,
@@ -1501,10 +1742,7 @@ class _EditDividendDialogState extends ConsumerState<_EditDividendDialog> {
                         child: _SgiOption(broker: broker),
                       ),
                     if (missingCurrent)
-                      DropdownMenuItem<String>(
-                        value: _sgi,
-                        child: Text(_sgi),
-                      ),
+                      DropdownMenuItem<String>(value: _sgi, child: Text(_sgi)),
                   ],
                   onChanged: (value) =>
                       setState(() => _sgi = value ?? 'Non affecté'),
@@ -1655,10 +1893,10 @@ class _PositionFormScreenState extends ConsumerState<PositionFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final stockSymbols = (ref.watch(palmaresProvider).valueOrNull ??
-            const <PalmaresStock>[])
-        .map((s) => s.symbol)
-        .toList();
+    final stockSymbols =
+        (ref.watch(palmaresProvider).valueOrNull ?? const <PalmaresStock>[])
+            .map((s) => s.symbol)
+            .toList();
     final bondSymbols =
         (ref.watch(bondsProvider).valueOrNull ?? const <BondEntry>[])
             .map((b) => b.symbol)

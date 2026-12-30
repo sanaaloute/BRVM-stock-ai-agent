@@ -48,11 +48,28 @@ def _serve(key: str, fetch: Callable[[], dict[str, Any] | None]) -> dict[str, An
     return _cache.get_stale(key) or value
 
 
-def dividends_for(symbol: str) -> dict[str, Any]:
-    """Announced dividends for one symbol, from the shared cached page."""
+def _dividends_page() -> dict[str, Any]:
+    """Shared cached dividend page; refresh once if cached before meta/status
+    schema was introduced (disk cache TTL is 60h)."""
     from app.utils.news import get_richbourse_dividends
 
-    page = _serve(_DIVIDENDS_KEY, lambda: get_richbourse_dividends(50, None)) or {}
+    fresh = _cache.get(_DIVIDENDS_KEY)
+    if isinstance(fresh, dict) and isinstance(fresh.get("meta"), dict):
+        return fresh
+    try:
+        page = get_richbourse_dividends(50, None)
+    except Exception as e:  # noqa: BLE001 - stale fallback below
+        logger.info("Dividends schema refresh failed, serving stale: %s", e)
+        page = None
+    if page and not page.get("error") and isinstance(page.get("meta"), dict):
+        _cache.set(_DIVIDENDS_KEY, page)
+        return page
+    return fresh or page or {}
+
+
+def dividends_for(symbol: str) -> dict[str, Any]:
+    """Announced dividends for one symbol, from the shared cached page."""
+    page = _dividends_page()
     items = [
         it
         for it in page.get("items") or []
@@ -61,6 +78,11 @@ def dividends_for(symbol: str) -> dict[str, Any]:
     out = dict(page)
     out["items"] = items
     return out
+
+
+def all_dividends() -> dict[str, Any]:
+    """Full announced-dividends page from the shared cached store (stale-if-error)."""
+    return _dividends_page()
 
 
 def news_for(symbol: str) -> dict[str, Any]:

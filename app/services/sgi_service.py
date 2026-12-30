@@ -98,3 +98,78 @@ def brokers_count() -> int:
     db_migrate.ensure_schema()
     with db_engine.session_scope() as s:
         return len(s.execute(select(db_models.SgiBroker.id)).all())
+
+
+def _parse_rating_5(note: str | None) -> tuple[float | None, str]:
+    raw = (note or "").strip()
+    m = re.match(r"^\s*([\d.,]+)", raw)
+    if not m:
+        return None, raw
+    try:
+        val = float(m.group(1).replace(" ", "").replace(",", "."))
+    except ValueError:
+        return None, raw
+    if 0.0 <= val <= 5.0:
+        return round(val, 3), raw
+    return None, raw
+
+
+def _parse_min_deposit(min_amount: str | None) -> float | None:
+    m = re.search(r"([\d\s\u00a0\u202f]+)\s*FCFA", (min_amount or "").upper())
+    if not m:
+        return None
+    digits = re.sub(r"\D", "", m.group(1))
+    return float(digits) if digits else None
+
+
+def broker_rankings(country: str | None = None, sort: str = "rating") -> dict[str, Any]:
+    """Deterministic SGI comparison/ranking from local registry data only.
+
+    Criteria (no fabricated fee schedules):
+    - public rating out of 5 (note), when present;
+    - minimum opening deposit amount (min_amount), when stated;
+    - home country and other operating countries (multi-pays coverage).
+    """
+    from app.scrapers.sgi_brvm import load_sgi_local
+
+    brokers = list_brokers(country=country)
+    entries_json = { (e.get("name") or "").strip(): e for e in (load_sgi_local() or {}).get("sgi") or [] }
+    rows: list[dict[str, Any]] = []
+    for b in brokers:
+        name = b["name"]
+        raw = entries_json.get(name) or {}
+        rating, note_raw = _parse_rating_5(b.get("note"))
+        min_dep = _parse_min_deposit(b.get("min_amount"))
+        min_disp = (b.get("min_amount") or "").split("NB :")[0].strip()
+        countries = [c for c in re.split(r"[,;/]+", (b.get("other_countries") or "")) if c.strip()]
+        rows.append({
+            "id": b["id"],
+            "name": name,
+            "country": b.get("country") or "",
+            "other_countries": [c.strip() for c in countries][:8],
+            "coverage_count": 1 + len(countries),
+            "rating_5": rating,
+            "rating_display": note_raw,
+            "min_deposit_fcfa": min_dep,
+            "min_deposit_display": min_disp or None,
+            "website": b.get("website"),
+            "has_website": bool(b.get("website")),
+        })
+    if sort == "min_deposit":
+        rows.sort(key=lambda r: (r["min_deposit_fcfa"] is None, r["min_deposit_fcfa"] or 0.0, -(r["rating_5"] or 0.0)))
+    else:
+        rows.sort(key=lambda r: (r["rating_5"] is None, -(r["rating_5"] or 0.0), r["min_deposit_fcfa"] if r["min_deposit_fcfa"] is not None else 1e15))
+    for i, r in enumerate(rows, start=1):
+        r["rank"] = i
+    countries_list = sorted({r["country"] for r in rows if r["country"]})
+    return {
+        "items": rows,
+        "count": len(rows),
+        "sort": sort if sort in ("rating", "min_deposit") else "rating",
+        "countries": countries_list,
+        "note": (
+            "Classement indicatif à partir de la note publique /5 et du dépôt initial minimum renseignés dans l'annuaire des SGI. "
+            "Les frais de courtage, droits de garde et conditions d'ouverture évoluent : comparez toujours la grille tarifaire officielle "
+            "de chaque SGI agréée (CREPMF) et vérifiez la SGI auprès de la BRVM avant d'ouvrir un compte."
+        ),
+    }

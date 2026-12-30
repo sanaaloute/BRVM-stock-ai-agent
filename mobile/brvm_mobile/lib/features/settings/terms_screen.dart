@@ -97,8 +97,9 @@ class TermsScreen extends StatelessWidget {
         children: <Widget>[
           Text(
             'Conditions générales d’utilisation',
-            style: theme.textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.bold),
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
           ),
           const SizedBox(height: 4),
           Text(
@@ -109,28 +110,34 @@ class TermsScreen extends StatelessWidget {
           for (final section in _sections) ...<Widget>[
             Text(
               section.title,
-              style: theme.textTheme.titleSmall
-                  ?.copyWith(fontWeight: FontWeight.bold),
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
             ),
             const SizedBox(height: 4),
             Text(
               section.body,
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(color: colors.muted, height: 1.45),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.muted,
+                height: 1.45,
+              ),
             ),
             const SizedBox(height: 16),
           ],
           Text(
             '10. Politique de confidentialité',
-            style: theme.textTheme.titleSmall
-                ?.copyWith(fontWeight: FontWeight.bold),
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
           ),
           const SizedBox(height: 4),
           Text(
             'Le traitement de vos données personnelles est décrit dans notre '
             'politique de confidentialité.',
-            style: theme.textTheme.bodyMedium
-                ?.copyWith(color: colors.muted, height: 1.45),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.muted,
+              height: 1.45,
+            ),
           ),
           const SizedBox(height: 12),
           FilledButton.tonalIcon(

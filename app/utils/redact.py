@@ -18,6 +18,22 @@ _TOOL_LINE = re.compile(
     re.IGNORECASE,
 )
 
+_EXTRA_TOOL_NAMES = (
+    "get_stock_advice", "get_market_recommendations", "get_portfolio_advice",
+    "get_stock_valuation", "get_valuation_screen", "get_financial_statements",
+    "get_technical_indicators", "get_company_details", "fetch_company_details",
+    "get_stock_prediction_detail", "get_richbourse_dividends", "get_company_news",
+    "tracking_add", "tracking_remove", "target_update",
+)
+_EXTRA_TOOL_RE = re.compile(
+    r"\b(" + "|".join(_EXTRA_TOOL_NAMES) + r")\b",
+    re.IGNORECASE,
+)
+_META_LINE_RE = re.compile(
+    r"(I used (?:the )?\w+ (?:tool|function)|called \w+ tool|j'ai utilis[ée] l'outil|outil appel[ée]|voici la sortie de l'outil|send image at)",
+    re.IGNORECASE,
+)
+
 _MD_HEADER = re.compile(r"^\s{0,3}#{1,6}\s+", re.MULTILINE)
 _MD_BOLD = re.compile(r"\*\*([^*]*)\*\*|__([^_]*)__")
 _MD_ITALIC = re.compile(r"(?<!\w)\*([^*\n]+)\*(?!\w)")
@@ -26,9 +42,43 @@ _TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
 _TABLE_SEP = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
 
 
+_LEGACY_TOOL_TOKENS = {
+    "plot_company_chart", "get_timeseries", "scrape_sikafinance", "scrape_richbourse",
+    "scrape_brvm", "get_stock_metrics", "compare_stocks", "compute_metrics",
+    "ensure_timeseries", "list_timeseries_status", "get_sgi_data", "fetch_sgi_data",
+    "fetch_sgi_url", "get_company_details", "fetch_company_details", "get_all_trends",
+    "get_trends_by_option", "get_stock_prediction_detail", "get_sikafinance_actualites",
+    "get_sikafinance_communiques", "get_richbourse_dividends", "get_market_news",
+    "get_company_news", "get_brvm_official_announcements", "get_market_overview",
+    "get_brvm_basics", "get_company_info", "portfolio_add", "portfolio_remove",
+    "get_portfolio", "tracking_add", "tracking_remove", "get_tracking", "target_add",
+    "target_remove", "get_targets",
+} | set(_EXTRA_TOOL_NAMES)
+
+
 def _strip_internal_refs(text: str) -> str:
-    lines = text.split("\n")
-    out = [ln for ln in lines if not _PATH_LINE.search(ln) and not _TOOL_LINE.search(ln)]
+    out: list[str] = []
+    for ln in text.split("\n"):
+        if _PATH_LINE.search(ln) or _META_LINE_RE.search(ln):
+            continue
+        cleaned = re.sub(
+            r"\b(" + "|".join(re.escape(t) for t in sorted(_LEGACY_TOOL_TOKENS, key=len, reverse=True)) + r")\b",
+            "",
+            ln,
+            flags=re.IGNORECASE,
+        )
+        # Clean up dangling French phrases left by removed identifiers ("l'outil .")
+        cleaned = re.sub(r"\bl'outil\s*(?=[.,;]|$)", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\boutils?\s*(?=[.,;]|$)", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+        # Drop lines that were ONLY a tool reference (no remaining prose after stripping)
+        if _TOOL_LINE.search(ln) and not cleaned.strip(".,;: "):
+            continue
+        # Preserve blank separator lines but collapse 3+ newlines afterwards
+        if cleaned:
+            out.append(cleaned)
+        elif not ln.strip():
+            out.append("")
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
@@ -57,8 +107,12 @@ def _to_plain_text(text: str) -> str:
     return out.strip()
 
 
-def redact_for_chat(raw_output: str, model: str | None = None) -> str:
-    """Return a plain-text, internal-detail-free version of the agent reply.
+def redact_for_chat(raw_output: str, model: str | None = None, *, keep_markdown: bool = False) -> str:
+    """Return an internal-detail-free version of the agent reply.
+
+    keep_markdown=False (default, legacy /chat): flattens markdown to plain text.
+    keep_markdown=True (mobile app): preserves bold/tables/headers for MarkdownBody
+    while still stripping internal paths, tool names and meta tool lines.
 
     `model` is accepted for backwards compatibility and ignored (no LLM used).
     """
@@ -66,5 +120,8 @@ def redact_for_chat(raw_output: str, model: str | None = None) -> str:
     if not raw:
         return "No answer."
     out = _strip_internal_refs(raw)
-    out = _to_plain_text(out)
+    if not keep_markdown:
+        out = _to_plain_text(out)
+    else:
+        out = out.strip()
     return out or "No answer."

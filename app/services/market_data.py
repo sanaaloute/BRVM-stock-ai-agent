@@ -14,6 +14,8 @@ market close (~15:00 GMT). Instead of scraping on every API request:
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -29,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 def _today() -> str:
     return datetime.now(timezone.utc).date().isoformat()
+
+
+_snapshot_saved_at: dict[tuple[str, str], float] = {}
 
 
 def save_daily_snapshot(stocks: list[dict[str, Any]], day: str | None = None, asset_type: str = "stock") -> int:
@@ -65,6 +70,7 @@ def save_daily_snapshot(stocks: list[dict[str, Any]], day: str | None = None, as
         )
         if rows:
             s.execute(db_models.MarketSnapshot.__table__.insert(), rows)
+    _snapshot_saved_at[(day, asset_type)] = time.time()
     return len(rows)
 
 
@@ -135,35 +141,133 @@ def latest_snapshot_day() -> str | None:
 
 def _with_names(stocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Ensure every row carries the full company name (fall back to the
-    companies registry when the scrape/snapshot lacks it)."""
-    missing = [s for s in stocks if s.get("symbol") and not s.get("name")]
-    if not missing:
-        return stocks
+    companies registry when the scrape/snapshot lacks it) and sector label."""
     try:
-        from app.utils.brvm_companies import get_symbol_to_name
+        from app.utils.brvm_companies import get_symbol_to_name, get_symbol_to_sector
 
         names = get_symbol_to_name()
-        for s in missing:
-            s["name"] = names.get((s.get("symbol") or "").strip().upper())
+        sectors = get_symbol_to_sector()
+        for s in stocks:
+            sym = (s.get("symbol") or "").strip().upper()
+            if sym and not s.get("name"):
+                s["name"] = names.get(sym)
+            if sym and not s.get("sector") and sectors.get(sym):
+                s["sector"] = sectors.get(sym)
     except Exception:
         pass
     return stocks
 
 
-def palmares_for_api() -> list[dict[str, Any]]:
-    """Palmares rows for the mobile API: local snapshot first, live fallback."""
-    stocks = get_snapshot()
-    if stocks:
-        return _with_names(stocks)
+_PALMARES_KEY = "veille|tout"
+_bg_palmares_lock = threading.Lock()
+_bg_palmares_running = False
+_bg_palmares_last_start = 0.0
+
+
+def _market_session_open_now(now_utc: datetime | None = None) -> bool:
+    now = now_utc or datetime.now(timezone.utc)
+    return now.weekday() < 5 and (9, 0) <= (now.hour, now.minute) < (15, 30)
+
+
+def _with_day(rows: list[dict[str, Any]], fallback_day: str) -> list[dict[str, Any]]:
+    out = []
+    for r in rows:
+        item = dict(r)
+        item.setdefault("day", fallback_day)
+        out.append(item)
+    return out
+
+
+def refresh_palmares_now(save_snapshot: bool = True) -> list[dict[str, Any]]:
+    """Blocking live refresh (scheduler/background threads only — never call
+    directly from an HTTP request handler)."""
     from app.utils._data import fetch_palmares
 
-    stocks = fetch_palmares(period="veille", progression="tout")
-    if stocks:
+    fresh = fetch_palmares(period="veille", progression="tout", force_refresh=True)
+    if fresh and save_snapshot and len(fresh) >= 10:
         try:
-            save_daily_snapshot(stocks)
+            save_daily_snapshot(fresh)
         except Exception as e:
-            logger.warning("Could not persist snapshot: %s", e)
+            logger.warning("Could not persist palmarès snapshot: %s", e)
+    return fresh or []
+
+
+def trigger_background_palmares_refresh(min_interval_sec: float = 120.0) -> bool:
+    """Single-flight stale-while-revalidate refresh in a daemon thread."""
+    global _bg_palmares_running, _bg_palmares_last_start
+    now = time.monotonic()
+    with _bg_palmares_lock:
+        if _bg_palmares_running or (now - _bg_palmares_last_start) < min_interval_sec:
+            return False
+        _bg_palmares_running = True
+        _bg_palmares_last_start = now
+
+    def _worker() -> None:
+        global _bg_palmares_running
+        try:
+            refresh_palmares_now(save_snapshot=True)
+        except Exception as e:
+            logger.warning("Background palmarès refresh failed: %s", e)
+        finally:
+            with _bg_palmares_lock:
+                _bg_palmares_running = False
+
+    threading.Thread(target=_worker, name="palmares-swr", daemon=True).start()
+    return True
+
+
+def palmares_for_api() -> list[dict[str, Any]]:
+    """Palmarès rows for user-facing endpoints — never blocks on a live scrape.
+
+    Serves whichever is newest between the DB snapshot and the live TTL cache:
+    - intraday background refreshes write only the TTL cache (every 5 min during
+      trading hours), so the DB snapshot remains the official post-close table
+      and `due_daily_refresh` is unaffected;
+    - whichever entry was written more recently wins (with a fresh TTL cache
+      preferred during market hours when snapshot recency is unknown);
+    - a stale/missing snapshot triggers a single-flight background refresh while
+      the current request is answered immediately.
+    """
+    from app.utils.cache import get_palmares_cache
+    from app.utils.market_hours import expected_data_date
+
+    expected_day = expected_data_date().isoformat()
+    stocks = get_snapshot()
+    snap_day = (stocks[0].get("day") or "") if stocks else ""
+    cache = get_palmares_cache()
+    cache_ts = cache.get_timestamp(_PALMARES_KEY) or 0.0
+    cache_fresh = cache.get(_PALMARES_KEY) is not None
+    snap_ts = _snapshot_saved_at.get((snap_day, "stock"), 0.0)
+
+    intraday = _market_session_open_now()
+    snap_is_fresh = bool(stocks) and snap_day >= expected_day
+    snap_newer = bool(stocks) and (
+        (snap_ts > 0 and snap_ts >= cache_ts)
+        or (snap_ts == 0.0 and (not intraday or not cache_fresh))
+    )
+
+    if snap_newer:
+        return _with_names(stocks)
+    if cache_ts > 0:
+        cached_rows = cache.get(_PALMARES_KEY) or cache.get_stale(_PALMARES_KEY)
+        if cached_rows:
+            if intraday and not cache_fresh:
+                trigger_background_palmares_refresh()
+            elif not intraday and not snap_is_fresh:
+                trigger_background_palmares_refresh(min_interval_sec=600.0)
+            return _with_names(_with_day(cached_rows, snap_day or expected_day))
+
+    trigger_background_palmares_refresh()
     return _with_names(stocks)
+
+
+def fetch_cached_palmares() -> list[dict[str, Any]]:
+    from app.utils._data import fetch_palmares
+
+    try:
+        return fetch_palmares(period="veille", progression="tout", allow_live=False) or []
+    except Exception:
+        return []
 
 
 def sparklines_map(symbols: list[Any]) -> dict[str, list[float]]:
@@ -279,13 +383,38 @@ def due_daily_refresh(now_utc: datetime | None = None) -> bool:
 
 
 async def scheduled_refresh_loop() -> None:
-    """Background task: every 10 minutes, take the daily post-close snapshot
-    when due, then compute the daily AI predictions from the fresh close.
-    Runs in the API process (both run_api.py and main.py)."""
+    """Background task:
+    - Warm the palmarès cache shortly after startup if it is cold.
+    - During trading hours (weekdays 09:00–15:30 GMT): refresh live palmarès
+      every 5 minutes so app quotes are intraday-fresh without request-time scrapes.
+    - After close: persist the daily snapshot (stocks + bonds) and compute AI
+      predictions when due.
+    """
     import asyncio
 
+    last_intraday_refresh = 0.0
+    warmed_once = False
     while True:
-        await asyncio.sleep(600)
+        await asyncio.sleep(15 if not warmed_once else 60)
+        try:
+            from app.utils.cache import get_palmares_cache
+
+            now = datetime.now(timezone.utc)
+            now_mono = time.monotonic()
+            if _market_session_open_now(now):
+                if not warmed_once or (now_mono - last_intraday_refresh) >= 300.0:
+                    last_intraday_refresh = now_mono
+                    warmed_once = True
+                    # Intraday refresh updates the TTL cache only; the DB
+                    # snapshot table stays reserved for official post-close data.
+                    await asyncio.to_thread(refresh_palmares_now, False)
+            elif not warmed_once and not get_palmares_cache().get_stale(_PALMARES_KEY):
+                warmed_once = True
+                await asyncio.to_thread(refresh_palmares_now, True)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning("Intraday market refresh failed: %s", e)
         try:
             if due_daily_refresh():
                 await asyncio.to_thread(refresh_daily_snapshots)

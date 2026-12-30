@@ -7,34 +7,47 @@ import '../../core/format.dart';
 import '../../core/ui.dart';
 import '../../core/widgets/company_logo.dart';
 import '../alerts/alerts_screen.dart';
+import '../notifications/notifications_screen.dart';
 import '../predictions/predictions_tab.dart';
 import '../watchlist/watchlist_providers.dart';
 import 'market_models.dart';
 import 'market_providers.dart';
 import 'market_tabs.dart';
+import 'overview_tab.dart';
 
-/// Onglet « Marché » : actions (palmarès), obligations, prévisions IA,
-/// alertes de prix (+ liste de suivi) et actualités. Les SGI ont désormais
-/// leur propre onglet racine.
+/// Onglet « Marché » : Aperçu (tableau de bord valorisation & momentum), actions
+/// (palmarès), obligations, prévisions IA, alertes/suivi et actualités.
 class MarketScreen extends StatelessWidget {
   const MarketScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 5,
+      length: 6,
       child: Scaffold(
-        appBar: const KoraAppBar(
-          title: Text('Le Marché'),
-          bottom: TabBar(
+        appBar: KoraAppBar(
+          title: const Text('Le Marché'),
+          actions: <Widget>[
+            const NotificationBellButton(),
+            IconButton(
+              tooltip: 'Simulateurs d’investissement',
+              icon: const Icon(Icons.calculate_outlined),
+              onPressed: () => context.push('/outils/simulateurs'),
+            ),
+          ],
+          bottom: const TabBar(
             isScrollable: true,
             // Material 3 décale les TabBar scrollables de 52 dp au départ
             // (TabAlignment.startOffset) : forcer l'alignement à gauche.
             tabAlignment: TabAlignment.start,
             padding: EdgeInsets.zero,
             tabs: <Widget>[
+              Tab(text: 'Aperçu', icon: Icon(Icons.space_dashboard_outlined)),
               Tab(text: 'Actions', icon: Icon(Icons.leaderboard_outlined)),
-              Tab(text: 'Obligations', icon: Icon(Icons.account_balance_outlined)),
+              Tab(
+                text: 'Obligations',
+                icon: Icon(Icons.account_balance_outlined),
+              ),
               Tab(text: 'Prévisions', icon: Icon(Icons.auto_graph_outlined)),
               Tab(text: 'Alertes', icon: Icon(Icons.notifications_outlined)),
               Tab(text: 'Actualités', icon: Icon(Icons.newspaper_outlined)),
@@ -43,6 +56,7 @@ class MarketScreen extends StatelessWidget {
         ),
         body: const TabBarView(
           children: <Widget>[
+            MarketOverviewTab(),
             PalmaresTab(),
             BondsTab(),
             PredictionsTab(),
@@ -92,20 +106,23 @@ class _PalmaresTabState extends ConsumerState<PalmaresTab> {
       }
       if (query.isEmpty) return true;
       return normalizeForSearch(stock.symbol).contains(query) ||
-          (stock.name != null && normalizeForSearch(stock.name!).contains(query));
+          (stock.name != null &&
+              normalizeForSearch(stock.name!).contains(query));
     }).toList();
     switch (_sort) {
       case _PalmaresSort.alpha:
         filtered.sort((a, b) => a.symbol.compareTo(b.symbol));
       case _PalmaresSort.variation:
         filtered.sort(
-          (a, b) => (b.variationPct ?? -double.infinity)
-              .compareTo(a.variationPct ?? -double.infinity),
+          (a, b) => (b.variationPct ?? -double.infinity).compareTo(
+            a.variationPct ?? -double.infinity,
+          ),
         );
       case _PalmaresSort.price:
         filtered.sort(
-          (a, b) => (b.coursActuel ?? -double.infinity)
-              .compareTo(a.coursActuel ?? -double.infinity),
+          (a, b) => (b.coursActuel ?? -double.infinity).compareTo(
+            a.coursActuel ?? -double.infinity,
+          ),
         );
     }
     return filtered;
@@ -115,6 +132,7 @@ class _PalmaresTabState extends ConsumerState<PalmaresTab> {
   Widget build(BuildContext context) {
     final palmares = ref.watch(palmaresProvider);
     return palmares.when(
+      skipLoadingOnReload: true,
       loading: () => const LoadingView(),
       error: (error, _) => ErrorView(
         message: 'Impossible de charger le palmarès.\n$error',
@@ -166,11 +184,13 @@ class _PalmaresTabState extends ConsumerState<PalmaresTab> {
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: FilterChip(
-                      avatar: Icon(Icons.arrow_upward,
-                          size: 14,
-                          color: _filter == _VariationFilter.up
-                              ? Theme.of(context).colorScheme.gain
-                              : null),
+                      avatar: Icon(
+                        Icons.arrow_upward,
+                        size: 14,
+                        color: _filter == _VariationFilter.up
+                            ? Theme.of(context).colorScheme.gain
+                            : null,
+                      ),
                       label: const Text('En hausse'),
                       showCheckmark: false,
                       selected: _filter == _VariationFilter.up,
@@ -179,11 +199,13 @@ class _PalmaresTabState extends ConsumerState<PalmaresTab> {
                     ),
                   ),
                   FilterChip(
-                    avatar: Icon(Icons.arrow_downward,
-                        size: 14,
-                        color: _filter == _VariationFilter.down
-                            ? Theme.of(context).colorScheme.loss
-                            : null),
+                    avatar: Icon(
+                      Icons.arrow_downward,
+                      size: 14,
+                      color: _filter == _VariationFilter.down
+                          ? Theme.of(context).colorScheme.loss
+                          : null,
+                    ),
                     label: const Text('En baisse'),
                     showCheckmark: false,
                     selected: _filter == _VariationFilter.down,
@@ -264,8 +286,9 @@ class PalmaresTile extends ConsumerWidget {
     } else {
       final message = await notifier.add(stock.symbol);
       if (message != null && context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(message)));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
     }
   }
@@ -274,7 +297,10 @@ class PalmaresTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final watched = ref.watch(watchlistProvider).valueOrNull
+    final watched =
+        ref
+            .watch(watchlistProvider)
+            .valueOrNull
             ?.any((e) => e.symbol == stock.symbol) ??
         false;
     return Card(
@@ -298,8 +324,9 @@ class PalmaresTile extends ConsumerWidget {
                   children: <Widget>[
                     Text(
                       stock.symbol,
-                      style: theme.textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     // Le nom est renvoyé par le backend ; sinon pas de
                     // sous-titre (aucune table symbole → nom côté client).
@@ -310,8 +337,9 @@ class PalmaresTile extends ConsumerWidget {
                           stock.name!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall
-                              ?.copyWith(color: colors.muted),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.muted,
+                          ),
                         ),
                       ),
                   ],
@@ -323,13 +351,19 @@ class PalmaresTile extends ConsumerWidget {
               // l'alignement des colonnes.
               const SizedBox(width: 8),
               stock.history.length >= 2
-                  ? _Sparkline(points: stock.history, variation: stock.variationPct)
+                  ? _Sparkline(
+                      points: stock.history,
+                      variation: stock.variationPct,
+                    )
                   : const _SparklineUnavailable(),
               const SizedBox(width: 8),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
-                  PriceText(stock.coursActuel, style: theme.textTheme.titleSmall),
+                  PriceText(
+                    stock.coursActuel,
+                    style: theme.textTheme.titleSmall,
+                  ),
                   const SizedBox(height: 4),
                   VariationChip(stock.variationPct),
                 ],
@@ -369,10 +403,9 @@ class _SparklineUnavailable extends StatelessWidget {
       child: Center(
         child: Text(
           'indispo.',
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: colors.muted,
-                fontSize: 10,
-              ),
+          style: Theme.of(
+            context,
+          ).textTheme.labelSmall?.copyWith(color: colors.muted, fontSize: 10),
         ),
       ),
     );

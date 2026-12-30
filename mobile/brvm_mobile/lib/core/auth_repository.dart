@@ -20,19 +20,14 @@ class AuthRepository {
     try {
       final response = await _api.post(
         '${AppConfig.apiPrefix}/auth/login',
-        data: <String, dynamic>{
-          'identifier': identifier,
-          'password': password,
-        },
+        data: <String, dynamic>{'identifier': identifier, 'password': password},
       );
       return AuthSession.fromJson(asMap(response.data));
     } on DioException catch (e) {
       final (message, _) = _parseDetail(e.response?.data);
       switch (e.response?.statusCode) {
         case 401:
-          throw const AuthException(
-            'E-mail/numéro ou mot de passe incorrect.',
-          );
+          throw const AuthException('E-mail/numéro ou mot de passe incorrect.');
         case 429:
           throw AuthException(
             message ?? 'Trop de tentatives. Veuillez réessayer plus tard.',
@@ -51,10 +46,7 @@ class AuthRepository {
     try {
       final response = await _api.post(
         '${AppConfig.apiPrefix}/auth/register',
-        data: <String, dynamic>{
-          'identifier': identifier,
-          'password': password,
-        },
+        data: <String, dynamic>{'identifier': identifier, 'password': password},
       );
       return AuthSession.fromJson(asMap(response.data));
     } on DioException catch (e) {
@@ -92,10 +84,14 @@ class AuthRepository {
       return AuthSession.fromJson(asMap(response.data));
     } on DioException catch (e) {
       if (e.response?.statusCode == 401) {
-        throw const AuthException('Session expirée. Veuillez vous reconnecter.');
+        throw const AuthException(
+          'Session expirée. Veuillez vous reconnecter.',
+        );
       }
       final (message, _) = _parseDetail(e.response?.data);
-      throw AuthException(message ?? 'Erreur réseau. Vérifiez votre connexion.');
+      throw AuthException(
+        message ?? 'Erreur réseau. Vérifiez votre connexion.',
+      );
     }
   }
 
@@ -122,20 +118,22 @@ class AuthRepository {
   /// passe n'est requis que pour les comptes qui en ont un : 401 → mot de
   /// passe incorrect/manquant. Les comptes démo (sans mot de passe)
   /// appellent sans corps.
-  Future<void> deleteAccount({String? password}) async {
+  Future<void> deleteAccount({String? password, String? otpCode}) async {
     try {
       await _api.delete(
         '${AppConfig.apiPrefix}/me',
-        data: password == null
+        data: (password == null && otpCode == null)
             ? null
-            : <String, dynamic>{'password': password},
+            : <String, dynamic>{'password': ?password, 'otp_code': ?otpCode},
       );
     } on DioException catch (e) {
       if (e.response?.statusCode == 401) {
         throw const AuthException('Mot de passe incorrect.');
       }
       final (message, _) = _parseDetail(e.response?.data);
-      throw AuthException(message ?? 'Erreur réseau. Vérifiez votre connexion.');
+      throw AuthException(
+        message ?? 'Erreur réseau. Vérifiez votre connexion.',
+      );
     }
   }
 
@@ -148,6 +146,7 @@ class AuthRepository {
     String? email,
     String? phone,
     String? currentPassword,
+    String? otpCode,
   }) async {
     try {
       final response = await _api.put(
@@ -157,6 +156,7 @@ class AuthRepository {
           'email': ?email,
           'phone': ?phone,
           'current_password': ?currentPassword,
+          'otp_code': ?otpCode,
         },
       );
       return AuthUser.fromJson(asMap(response.data));
@@ -170,9 +170,7 @@ class AuthRepository {
           );
         default:
           final (message, _) = _parseDetail(e.response?.data);
-          throw AuthException(
-            message ?? 'Impossible d’enregistrer le profil.',
-          );
+          throw AuthException(message ?? 'Impossible d’enregistrer le profil.');
       }
     }
   }
@@ -212,11 +210,28 @@ class AuthRepository {
     await _api.delete('${AppConfig.apiPrefix}/me/photo');
   }
 
+  /// Demande un code de vérification OTP pour une opération sensible sur un
+  /// compte sans mot de passe (POST /mobile/v1/auth/request-code).
+  Future<void> requestVerificationCode(String identifier) async {
+    try {
+      await _api.post(
+        '${AppConfig.apiPrefix}/auth/request-code',
+        data: <String, dynamic>{'identifier': identifier},
+      );
+    } on DioException catch (e) {
+      final (message, _) = _parseDetail(e.response?.data);
+      throw AuthException(
+        message ?? 'Impossible d’envoyer le code de vérification.',
+      );
+    }
+  }
+
   /// Changement de mot de passe : 401 → mot de passe actuel incorrect ;
   /// 400 → nouveau mot de passe trop faible.
   Future<void> changePassword({
     String? currentPassword,
     required String newPassword,
+    String? otpCode,
   }) async {
     try {
       await _api.post(
@@ -224,6 +239,7 @@ class AuthRepository {
         data: <String, dynamic>{
           'current_password': ?currentPassword,
           'new_password': newPassword,
+          'otp_code': ?otpCode,
         },
       );
     } on DioException catch (e) {
@@ -231,9 +247,7 @@ class AuthRepository {
         throw const AuthException('Mot de passe actuel incorrect.');
       }
       final (message, _) = _parseDetail(e.response?.data);
-      throw AuthException(
-        message ?? 'Impossible de changer le mot de passe.',
-      );
+      throw AuthException(message ?? 'Impossible de changer le mot de passe.');
     }
   }
 
@@ -256,7 +270,9 @@ class AuthRepository {
         );
       }
       final (message, _) = _parseDetail(e.response?.data);
-      throw AuthException(message ?? 'Erreur réseau. Vérifiez votre connexion.');
+      throw AuthException(
+        message ?? 'Erreur réseau. Vérifiez votre connexion.',
+      );
     }
   }
 
@@ -280,7 +296,10 @@ class AuthRepository {
     if (detail != null) {
       final message = asString(detail);
       // Jamais de détail technique (URL interne, pile d'appels…) à l'écran.
-      return (message != null && isCleanUserMessage(message) ? message : null, null);
+      return (
+        message != null && isCleanUserMessage(message) ? message : null,
+        null,
+      );
     }
     return (null, null);
   }

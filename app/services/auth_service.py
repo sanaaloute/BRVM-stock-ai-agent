@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import jwt
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 
 import config
 from app.db import engine as db_engine
@@ -49,6 +50,18 @@ def _hash(secret_material: str) -> str:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _mock_auth_exposed() -> bool:
+    """True when AUTH_PROVIDER=mock is bound on a non-loopback interface.
+
+    Fail closed: mock auth returns OTP codes inline and allows passwordless
+    dev-login — never serve it on a LAN/public bind.
+    """
+    if (config.AUTH_PROVIDER or "").strip().lower() != "mock":
+        return False
+    bind = (config.API_BIND or "127.0.0.1").strip().lower()
+    return bind not in ("127.0.0.1", "localhost", "::1")
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -91,7 +104,26 @@ def request_code(identifier: str) -> dict[str, Any]:
     classified = classify_identifier(identifier)
     if not classified:
         return {"ok": False, "error": "Format invalide. Utilisez un email ou un numéro (+225...)."}
+    if _mock_auth_exposed():
+        return {"ok": False, "error": "auth_disabled"}
     channel, ident = classified
+
+    daily_cap = int(getattr(config, "OTP_DAILY_MAX_PER_IDENTIFIER", 15) or 0)
+    if daily_cap > 0:
+        try:
+            db_migrate.ensure_schema()
+            day_ago = _utcnow() - timedelta(hours=24)
+            with db_engine.session_scope() as s:
+                recent_count = s.execute(
+                    select(func.count()).select_from(models.OtpCode).where(
+                        models.OtpCode.identifier == ident,
+                        models.OtpCode.created_at >= day_ago,
+                    )
+                ).scalar_one()
+            if int(recent_count or 0) >= daily_cap:
+                return {"ok": False, "error": "retry_later", "retry_after_seconds": 3600}
+        except Exception:
+            logger.warning("OTP daily cap check failed", exc_info=True)
 
     latest = _latest_otp(ident)
     if latest is not None:
@@ -118,7 +150,7 @@ def request_code(identifier: str) -> dict[str, Any]:
         return {"ok": False, "error": "delivery_failed"}
     logger.info("audit otp.request channel=%s identifier=%s", channel, ident)
     result: dict[str, Any] = {"ok": True, "channel": channel}
-    if config.AUTH_PROVIDER == "mock":
+    if config.AUTH_PROVIDER == "mock" and not _mock_auth_exposed():
         result["dev_code"] = code  # dev/tests only; never set AUTH_PROVIDER=mock in prod
     return result
 
@@ -153,27 +185,137 @@ def verify_code(identifier: str, code: str) -> dict[str, Any]:
     ):
         return {"ok": False, "error": "code_invalid"}
 
+    max_attempts = int(config.OTP_MAX_ATTEMPTS)
     if not hmac.compare_digest(row.code_hash, _hash(code.strip())):
+        # Atomic conditional increment: concurrent wrong guesses cannot push
+        # attempts past OTP_MAX_ATTEMPTS via check-then-act race.
         with db_engine.session_scope() as s:
             s.execute(
                 update(models.OtpCode)
-                .where(models.OtpCode.id == row.id)
+                .where(
+                    models.OtpCode.id == row.id,
+                    models.OtpCode.consumed_at.is_(None),
+                    models.OtpCode.attempts < max_attempts,
+                )
                 .values(attempts=models.OtpCode.attempts + 1)
             )
         logger.info("audit otp.verify_failed identifier=%s attempts=%d", ident, row.attempts + 1)
         return {"ok": False, "error": "code_invalid"}
 
+    # Atomic single-use consume: only ONE concurrent verify with the right code
+    # wins (rowcount == 1). Replays / parallel races return code_invalid.
     with db_engine.session_scope() as s:
-        s.execute(
+        res = s.execute(
             update(models.OtpCode)
-            .where(models.OtpCode.id == row.id)
+            .where(
+                models.OtpCode.id == row.id,
+                models.OtpCode.consumed_at.is_(None),
+                models.OtpCode.attempts < max_attempts,
+            )
             .values(consumed_at=now)
         )
+        if not res.rowcount:
+            return {"ok": False, "error": "code_invalid"}
     user = get_or_create_app_user(**{row.channel: ident})
     if user is None:
         return {"ok": False, "error": "user_error"}
+    db_migrate.ensure_schema()
+    with db_engine.session_scope() as s:
+        urow = s.execute(
+            select(models.AppUser).where(models.AppUser.id == user["id"])
+        ).scalars().first()
+        if urow is not None:
+            was_unverified = int(getattr(urow, "identifier_verified", 0) or 0) == 0
+            if was_unverified and urow.password_hash is not None:
+                # Account pre-hijacking defense: someone pre-registered this
+                # email/phone with a password without proving ownership. Proof
+                # of inbox/SMS ownership claims the account: unverified password
+                # and any pre-existing sessions are revoked immediately.
+                urow.password_hash = None
+                s.execute(
+                    delete(models.RefreshToken).where(models.RefreshToken.user_id == urow.id)
+                )
+                logger.info("audit auth.claim_unverified_account user_id=%s", urow.id)
+            urow.identifier_verified = 1
+            user = _user_dict(urow)
     logger.info("audit otp.verify channel=%s identifier=%s", row.channel, ident)
     return {"ok": True, "user": user}
+
+
+def _passwordless_requires_otp(row: models.AppUser) -> bool:
+    """True when a passwordless account is used outside mock/demo auth.
+
+    Outside mock mode, bearer-token-only changes to email, password or account
+    deletion would let anyone holding a stolen 15-min access token take over or
+    wipe an account. Requiring a fresh OTP on the account's email/phone blocks it.
+    Mock mode keeps frictionless demo accounts for local dev/tests."""
+    return row.password_hash is None and (config.AUTH_PROVIDER or "").strip().lower() != "mock"
+
+
+def _consume_step_up_otp(identifiers: list[str], code: str | None) -> bool:
+    """Atomically verify & consume a valid login OTP issued for any of the
+    account's identifiers. Wrong codes increment attempts on the latest open
+    challenge once (never burn attempts on the other channel's code)."""
+    code_clean = (code or "").strip()
+    if not code_clean:
+        return False
+    idents: list[str] = []
+    for raw in identifiers:
+        if not raw:
+            continue
+        classified = classify_identifier(raw)
+        if classified:
+            idents.append(classified[1])
+    if not idents:
+        return False
+    now = _utcnow()
+    max_attempts = int(config.OTP_MAX_ATTEMPTS)
+    db_migrate.ensure_schema()
+    with db_engine.session_scope() as s:
+        rows = s.execute(
+            select(models.OtpCode)
+            .where(
+                models.OtpCode.identifier.in_(idents),
+                models.OtpCode.purpose == _PURPOSE_LOGIN,
+                models.OtpCode.consumed_at.is_(None),
+            )
+            .order_by(models.OtpCode.id.desc())
+        ).scalars().all()
+        latest_per_ident: dict[str, models.OtpCode] = {}
+        for r in rows:
+            if r.identifier not in latest_per_ident:
+                latest_per_ident[r.identifier] = r
+        valid_candidates: list[models.OtpCode] = []
+        match: models.OtpCode | None = None
+        for ident in idents:
+            cand = latest_per_ident.get(ident)
+            if cand is None or cand.attempts >= max_attempts or _as_utc(cand.expires_at) <= now:
+                continue
+            valid_candidates.append(cand)
+            if match is None and hmac.compare_digest(cand.code_hash, _hash(code_clean)):
+                match = cand
+        if match is None:
+            for cand in valid_candidates:
+                s.execute(
+                    update(models.OtpCode)
+                    .where(
+                        models.OtpCode.id == cand.id,
+                        models.OtpCode.consumed_at.is_(None),
+                        models.OtpCode.attempts < max_attempts,
+                    )
+                    .values(attempts=models.OtpCode.attempts + 1)
+                )
+            return False
+        res = s.execute(
+            update(models.OtpCode)
+            .where(
+                models.OtpCode.id == match.id,
+                models.OtpCode.consumed_at.is_(None),
+                models.OtpCode.attempts < max_attempts,
+            )
+            .values(consumed_at=now)
+        )
+        return bool(res.rowcount)
 
 
 # --- App users ---------------------------------------------------------------
@@ -219,6 +361,7 @@ def _user_dict(row: models.AppUser) -> dict[str, Any]:
         "has_photo": row.photo_path is not None,
         # Boolean only — the hash itself must never leave this module.
         "has_password": row.password_hash is not None,
+        "identifier_verified": int(getattr(row, "identifier_verified", 0) or 0),
     }
 
 
@@ -240,6 +383,7 @@ def get_or_create_app_user(email: str | None = None, phone: str | None = None) -
         email=email,
         phone=phone,
         telegram_id=None,
+        identifier_verified=1,
     )
     with db_engine.session_scope() as s:
         s.add(user)
@@ -266,7 +410,7 @@ def get_app_user_by_id(user_id: uuid.UUID) -> dict[str, Any] | None:
         return _user_dict(row) if row else None
 
 
-def delete_app_user(user: dict[str, Any], password: str | None = None, *, skip_password_check: bool = False) -> dict[str, Any]:
+def delete_app_user(user: dict[str, Any], password: str | None = None, *, skip_password_check: bool = False, otp_code: str | None = None) -> dict[str, Any]:
     """Delete an app account and every row it owns, in one transaction.
 
     Accounts with a password must confirm it (``wrong_password`` otherwise);
@@ -288,6 +432,11 @@ def delete_app_user(user: dict[str, Any], password: str | None = None, *, skip_p
             not password or not verify_password(password, row.password_hash)
         ):
             return {"ok": False, "error": "wrong_password"}
+        if not skip_password_check and _passwordless_requires_otp(row):
+            if not otp_code:
+                return {"ok": False, "error": "otp_required"}
+            if not _consume_step_up_otp([row.email, row.phone], otp_code):
+                return {"ok": False, "error": "otp_invalid"}
 
         user_id = row.id
         principal_id = row.principal_id
@@ -313,6 +462,9 @@ def delete_app_user(user: dict[str, Any], password: str | None = None, *, skip_p
         s.execute(delete(models.Payment).where(models.Payment.principal_id == principal_id))
         for model in (
             models.Portfolio,
+            models.PortfolioTransaction,
+            models.PortfolioAccount,
+            models.Notification,
             models.Tracking,
             models.TargetAlert,
             models.DigestSubscription,
@@ -410,11 +562,14 @@ def refresh_tokens(refresh_token: str) -> dict[str, Any] | None:
             or _as_utc(row.expires_at) <= _utcnow()
         ):
             return None
-        s.execute(
+        res = s.execute(
             update(models.RefreshToken)
-            .where(models.RefreshToken.id == row.id)
+            .where(models.RefreshToken.id == row.id, models.RefreshToken.revoked == 0)
             .values(revoked=1)
         )
+        if not res.rowcount:
+            # Concurrent double-spend of the same refresh token: exactly one wins.
+            return None
     user = get_app_user_by_id(row.user_id)
     if user is None or not user.get("principal_id"):
         return None
@@ -458,7 +613,7 @@ def hash_password(password: str) -> str:
     """scrypt salted hash, stored as 'salt$hash'."""
     salt = secrets.token_hex(16)
     digest = hashlib.scrypt(
-        password.encode(), salt=salt.encode(), n=_SCRYPT_N, r=8, p=1
+        password.encode(), salt=salt.encode(), n=_SCRYPT_N, r=8, p=1, maxmem=64 * 1024 * 1024
     ).hex()
     return f"{salt}${digest}"
 
@@ -469,7 +624,7 @@ def verify_password(password: str, stored: str | None) -> bool:
     salt, digest = stored.split("$", 1)
     try:
         candidate = hashlib.scrypt(
-            password.encode(), salt=salt.encode(), n=_SCRYPT_N, r=8, p=1
+            password.encode(), salt=salt.encode(), n=_SCRYPT_N, r=8, p=1, maxmem=64 * 1024 * 1024
         ).hex()
     except Exception:
         return False
@@ -508,14 +663,31 @@ def register_user(identifier: str, password: str) -> tuple[dict[str, Any] | None
     if not classified:
         return None, "invalid_identifier"
     channel, ident = classified
-    user = get_or_create_app_user(email=ident if channel == "email" else None,
-                                  phone=ident if channel == "phone" else None)
-    if user is None:
-        return None, "invalid_identifier"
-    set_user_password(user["id"], password)
-    # The dict above was built before the password was set; keep it accurate.
-    user["has_password"] = True
-    return user, None
+    pw_hash = hash_password(password)
+    for _attempt in range(2):
+        db_migrate.ensure_schema()
+        try:
+            user = models.AppUser(
+                id=uuid.uuid4(),
+                principal_id=_new_principal_id(),
+                email=ident if channel == "email" else None,
+                phone=ident if channel == "phone" else None,
+                password_hash=pw_hash,
+                telegram_id=None,
+                identifier_verified=0,
+            )
+            with db_engine.session_scope() as s:
+                s.add(user)
+            d = _user_dict(user)
+            d["has_password"] = True
+            return d, None
+        except IntegrityError:
+            # Another registration won for this email/phone — never overwrite
+            # an existing account's password.
+            if find_user_by_identifier(identifier) is not None:
+                return None, "exists"
+            continue
+    return None, "invalid_identifier"
 
 
 def authenticate_user(identifier: str, password: str) -> dict[str, Any] | None:
@@ -523,7 +695,7 @@ def authenticate_user(identifier: str, password: str) -> dict[str, Any] | None:
     user = find_user_by_identifier(identifier)
     if user is None:
         # Burn comparable time against the scrypt cost to blunt user probing.
-        hashlib.scrypt(password.encode(), salt=b"0" * 32, n=_SCRYPT_N, r=8, p=1)
+        hashlib.scrypt(password.encode(), salt=b"0" * 32, n=_SCRYPT_N, r=8, p=1, maxmem=64 * 1024 * 1024)
         return None
     db_migrate.ensure_schema()
     with db_engine.session_scope() as s:
@@ -555,7 +727,7 @@ def _check_current_password(row: models.AppUser, current_password: str | None) -
     return None
 
 
-def update_profile(user_id: uuid.UUID, *, display_name: Any = _UNSET, email: Any = _UNSET, phone: Any = _UNSET, current_password: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
+def update_profile(user_id: uuid.UUID, *, display_name: Any = _UNSET, email: Any = _UNSET, phone: Any = _UNSET, current_password: str | None = None, otp_code: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
     """Edit display name / email / phone. Returns (user, None) or (None, error)
     with 'not_found' | 'wrong_password' | 'invalid_identifier' |
     'identifier_taken' | 'identifier_required'."""
@@ -596,6 +768,12 @@ def update_profile(user_id: uuid.UUID, *, display_name: Any = _UNSET, email: Any
         # Le compte doit garder au moins un identifiant de connexion.
         if new_email is None and new_phone is None:
             return None, "identifier_required"
+        identifier_changed = (new_email != row.email) or (new_phone != row.phone)
+        if identifier_changed and _passwordless_requires_otp(row):
+            if not otp_code:
+                return None, "otp_required"
+            if not _consume_step_up_otp([row.email, row.phone], otp_code):
+                return None, "otp_invalid"
         for column, value in (
             (models.AppUser.email, new_email),
             (models.AppUser.phone, new_phone),
@@ -613,6 +791,15 @@ def update_profile(user_id: uuid.UUID, *, display_name: Any = _UNSET, email: Any
             values["email"] = new_email
         if phone is not _UNSET:
             values["phone"] = new_phone
+        if identifier_changed:
+            # Changed email/phone starts unverified until proven by OTP; drop
+            # other sessions so a hijacked identifier cannot keep renewing.
+            values["identifier_verified"] = 1 if (config.AUTH_PROVIDER or "").strip().lower() == "mock" else 0
+            s.execute(
+                update(models.RefreshToken)
+                .where(models.RefreshToken.user_id == user_id, models.RefreshToken.revoked == 0)
+                .values(revoked=1)
+            )
         if values:
             s.execute(
                 update(models.AppUser)
@@ -625,8 +812,9 @@ def update_profile(user_id: uuid.UUID, *, display_name: Any = _UNSET, email: Any
         return _user_dict(refreshed), None
 
 
-def change_password(user_id: uuid.UUID, current_password: str | None, new_password: str) -> str | None:
-    """Returns None on success, else 'not_found' | 'wrong_password' | 'weak_password'."""
+def change_password(user_id: uuid.UUID, current_password: str | None, new_password: str, otp_code: str | None = None) -> str | None:
+    """Returns None on success, else 'not_found' | 'wrong_password' |
+    'weak_password' | 'otp_required' | 'otp_invalid'."""
     db_migrate.ensure_schema()
     with db_engine.session_scope() as s:
         row = s.execute(
@@ -639,7 +827,18 @@ def change_password(user_id: uuid.UUID, current_password: str | None, new_passwo
             return error
         if len(new_password or "") < PASSWORD_MIN_LENGTH:
             return "weak_password"
+        if _passwordless_requires_otp(row):
+            if not otp_code:
+                return "otp_required"
+            if not _consume_step_up_otp([row.email, row.phone], otp_code):
+                return "otp_invalid"
+            row.identifier_verified = 1
         row.password_hash = hash_password(new_password)
+        s.execute(
+            update(models.RefreshToken)
+            .where(models.RefreshToken.user_id == user_id, models.RefreshToken.revoked == 0)
+            .values(revoked=1)
+        )
     return None
 
 

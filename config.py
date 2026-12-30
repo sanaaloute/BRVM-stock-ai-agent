@@ -405,3 +405,29 @@ PAYMENT_INTENT_HOURLY_LIMIT = int(os.getenv("PAYMENT_INTENT_HOURLY_LIMIT", "10")
 # Abandoned checkout intents are cancelled after this many days pending
 # (YengaPay checkout sessions expire well before that).
 PAYMENT_PENDING_CANCEL_DAYS = int(os.getenv("PAYMENT_PENDING_CANCEL_DAYS", "7").strip() or "7")
+
+# --- Valuation / fair-value engine (app/services/valuation.py) ---
+# Cost of equity = risk-free UEMOA rate + beta * equity risk premium (bounded).
+VALUATION_RISK_FREE_RATE = float(os.getenv("VALUATION_RISK_FREE_RATE", "0.065").strip() or "0.065")
+VALUATION_EQUITY_RISK_PREMIUM = float(os.getenv("VALUATION_EQUITY_RISK_PREMIUM", "0.06").strip() or "0.06")
+VALUATION_CACHE_TTL_SECONDS = float(os.getenv("VALUATION_CACHE_TTL_SECONDS", "300").strip() or "300")
+# Fallback fair PER when neither sector nor market medians are available.
+VALUATION_FALLBACK_PER = float(os.getenv("VALUATION_FALLBACK_PER", "11.0").strip() or "11.0")
+# UEMOA dividend withholding tax reference rate (used only for indicative net-yield display).
+DIVIDEND_WITHHOLDING_TAX_PCT = float(os.getenv("DIVIDEND_WITHHOLDING_TAX_PCT", "12.0").strip() or "12.0")
+
+# Sika Finance Pro financial statements (/finance) & quantitative (/quantitative)
+# enrichment — fetched via Tavily extract and cached weekly in app/data/financials/.
+SIKA_FINANCIALS_ENABLED = os.getenv("SIKA_FINANCIALS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+SIKA_FINANCIALS_INCLUDE_QUANT = os.getenv("SIKA_FINANCIALS_INCLUDE_QUANT", "true").strip().lower() in ("1", "true", "yes")
+SIKA_FINANCIALS_REFRESH_DAYS = int(os.getenv("SIKA_FINANCIALS_REFRESH_DAYS", "7").strip() or "7")
+# Minimum seconds between on-demand single-symbol background refreshes.
+SIKA_FINANCIALS_ONDEMAND_COOLDOWN_SEC = int(os.getenv("SIKA_FINANCIALS_ONDEMAND_COOLDOWN_SEC", "3600").strip() or "3600")
+
+# Public origin URL used for HTTPS redirects (avoids reflecting untrusted Host).
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+# Max OTP codes requested per identifier per rolling 24h (SMS/email toll-fraud cap).
+OTP_DAILY_MAX_PER_IDENTIFIER = int(os.getenv("OTP_DAILY_MAX_PER_IDENTIFIER", "15").strip() or "15")
+# Per-IP anti-flood ceiling on mobile auth endpoints (requests/min). Coarse
+# backstop on top of per-identifier limits; never trusts unbounded dicts.
+AUTH_IP_RATE_LIMIT_PER_MINUTE = int(os.getenv("AUTH_IP_RATE_LIMIT_PER_MINUTE", "300").strip() or "300")

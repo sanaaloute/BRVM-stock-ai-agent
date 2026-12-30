@@ -21,19 +21,59 @@ router = APIRouter(prefix="/mobile/v1/auth", tags=["mobile-auth"])
 _AUTH_WINDOW_SEC = 60.0
 _AUTH_LIMIT = 10  # attempts per identifier per minute
 _auth_hits: dict[str, list[float]] = {}
+_ip_hits: dict[str, list[float]] = {}
 _auth_lock = threading.Lock()
+
+
+def _bucket_hit(store: dict[str, list[float]], key: str, limit: int, now: float) -> bool:
+    """Bounded sliding-window bucket. Prunes stale keys instead of clearing
+    everything (so attackers cannot reset their own buckets via key flooding)."""
+    if limit <= 0:
+        return False
+    hits = [t for t in store.get(key, []) if now - t < _AUTH_WINDOW_SEC]
+    if len(hits) >= limit:
+        store[key] = hits
+        return True
+    hits.append(now)
+    store[key] = hits
+    if len(store) > 5000:
+        stale_keys = [k for k, v in store.items() if not v or now - v[-1] >= _AUTH_WINDOW_SEC]
+        for k in stale_keys:
+            store.pop(k, None)
+        if len(store) > 10_000:
+            # Hard cap on memory under spoofed-key floods: keep newest half.
+            ordered = sorted(store.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)
+            store.clear()
+            store.update(ordered[len(ordered) // 2:])
+    return False
 
 
 def _auth_throttled(key: str) -> bool:
     now = time.monotonic()
     with _auth_lock:
-        hits = [t for t in _auth_hits.get(key, []) if now - t < _AUTH_WINDOW_SEC]
-        if len(hits) >= _AUTH_LIMIT:
-            _auth_hits[key] = hits
-            return True
-        hits.append(now)
-        _auth_hits[key] = hits
+        return _bucket_hit(_auth_hits, key, _AUTH_LIMIT, now)
+
+
+def _ip_throttled(ip: str) -> bool:
+    limit = int(getattr(config, "AUTH_IP_RATE_LIMIT_PER_MINUTE", 300) or 0)
+    now = time.monotonic()
+    with _auth_lock:
+        return _bucket_hit(_ip_hits, f"ip:{ip}", limit, now)
+
+
+def _client_ip(request: Request) -> str:
+    """Client IP from Cloudflare edge header when present, else socket peer."""
+    cf = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf and len(cf) <= 45 and " " not in cf:
+        return cf
+    return request.client.host if request.client else "unknown"
+
+
+def _mock_auth_exposed() -> bool:
+    if (config.AUTH_PROVIDER or "").strip().lower() != "mock":
         return False
+    bind = (config.API_BIND or "127.0.0.1").strip().lower()
+    return bind not in ("127.0.0.1", "localhost", "::1")
 
 
 def _require_auth_enabled() -> None:
@@ -69,9 +109,11 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
 @router.post("/request-code")
 def request_code(body: RequestCodeBody, request: Request) -> dict[str, Any]:
     _require_auth_enabled()
-    client = request.client.host if request.client else "unknown"
-    if _auth_throttled(f"{client}:{body.identifier}"):
+    client = _client_ip(request)
+    if _ip_throttled(client) or _auth_throttled(f"{client}:{body.identifier}"):
         raise HTTPException(status_code=429, detail="Trop de tentatives. Réessayez plus tard.")
+    if _mock_auth_exposed():
+        raise HTTPException(status_code=503, detail="Mobile auth mock provider disabled on exposed bind.")
     result = auth_service.request_code(body.identifier)
     if not result.get("ok"):
         error = result.get("error", "error")
@@ -94,8 +136,8 @@ def request_code(body: RequestCodeBody, request: Request) -> dict[str, Any]:
 @router.post("/verify-code")
 def verify_code(body: VerifyCodeBody, request: Request) -> dict[str, Any]:
     _require_auth_enabled()
-    client = request.client.host if request.client else "unknown"
-    if _auth_throttled(f"{client}:{body.identifier}"):
+    client = _client_ip(request)
+    if _ip_throttled(client) or _auth_throttled(f"{client}:{body.identifier}"):
         raise HTTPException(status_code=429, detail="Trop de tentatives. Réessayez plus tard.")
     result = auth_service.verify_code(body.identifier, body.code)
     if not result.get("ok"):
@@ -140,8 +182,8 @@ def register(body: PasswordAuthBody, request: Request) -> dict[str, Any]:
     unverified until an OTP is verified for the same identifier — that can be
     layered on later without changing this contract."""
     _require_auth_enabled()
-    client = request.client.host if request.client else "unknown"
-    if _auth_throttled(f"{client}:{body.identifier}"):
+    client = _client_ip(request)
+    if _ip_throttled(client) or _auth_throttled(f"{client}:{body.identifier}"):
         raise HTTPException(status_code=429, detail="Trop de tentatives. Réessayez plus tard.")
     user, error = auth_service.register_user(body.identifier, body.password)
     if error == "exists":
@@ -159,8 +201,14 @@ def register(body: PasswordAuthBody, request: Request) -> dict[str, Any]:
 @router.post("/login")
 def login(body: PasswordAuthBody, request: Request) -> dict[str, Any]:
     _require_auth_enabled()
-    client = request.client.host if request.client else "unknown"
-    if _auth_throttled(f"{client}:{body.identifier}"):
+    client = _client_ip(request)
+    norm_ident = (body.identifier or "").strip().lower()[:120]
+    now = time.monotonic()
+    with _auth_lock:
+        # Per-account throttle independent of source IP: stops distributed
+        # password-spraying against one victim account from many IPs.
+        acct_limited = _bucket_hit(_auth_hits, f"acct:{norm_ident}", 20, now)
+    if acct_limited or _ip_throttled(client) or _auth_throttled(f"{client}:{norm_ident}"):
         raise HTTPException(status_code=429, detail="Trop de tentatives. Réessayez plus tard.")
     user = auth_service.authenticate_user(body.identifier, body.password)
     if user is None:
@@ -176,6 +224,8 @@ def dev_login(body: DevLoginBody | None = None) -> dict[str, Any]:
     _require_auth_enabled()
     if config.AUTH_PROVIDER != "mock":
         raise HTTPException(status_code=403, detail="Dev login is only available in mock auth mode.")
+    if _mock_auth_exposed():
+        raise HTTPException(status_code=403, detail="Dev login is disabled on non-local binds.")
     identifier = (body.identifier if body else None) or "demo@brvm.app"
     classified = auth_service.classify_identifier(identifier)
     email = classified[1] if classified and classified[0] == "email" else None

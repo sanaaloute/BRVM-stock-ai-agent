@@ -215,19 +215,61 @@ def set_tier(principal_id: int, tier: str, *, days: int = 30) -> None:
     tier_value = tiers.normalize_tier(tier)
     allotment = float(tiers.get_tier(tier_value).get("monthly_credits", 0) or 0)
     now = datetime.now(timezone.utc)
-    expires = "" if tier_value == "free" else (now + timedelta(days=days)).isoformat()
     get_or_create_user(principal_id)
     with db_engine.session_scope() as s:
-        s.execute(
-            update(models.User)
-            .where(models.User.telegram_id == principal_id)
-            .values(
-                tier=tier_value,
-                tier_expires_at=expires,
-                credits_balance=allotment,
-                credits_reset_at=(now + timedelta(days=30)).isoformat(),
+        current = s.execute(
+            select(models.User.tier, models.User.tier_expires_at).where(
+                models.User.telegram_id == principal_id
             )
+        ).first()
+        cur_tier = (current[0] if current else "") or "free"
+        cur_exp_raw = (current[1] if current else "") or ""
+        cur_exp_dt = None
+        try:
+            if cur_exp_raw:
+                cur_exp_dt = datetime.fromisoformat(cur_exp_raw.replace("Z", "+00:00"))
+                if cur_exp_dt.tzinfo is None:
+                    cur_exp_dt = cur_exp_dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            cur_exp_dt = None
+        same_tier_active = (
+            tier_value != "free" and cur_tier == tier_value
+            and cur_exp_dt is not None and cur_exp_dt > now
         )
+        if same_tier_active:
+            # Renewal of an already-active same tier: extend paid days from the
+            # existing expiry and preserve unused credits/reset cycle.
+            expires = (cur_exp_dt + timedelta(days=days)).isoformat()
+            s.execute(
+                update(models.User)
+                .where(models.User.telegram_id == principal_id)
+                .values(tier=tier_value, tier_expires_at=expires)
+            )
+        elif (
+            cur_exp_dt is not None and cur_exp_dt > now
+            and (tiers.get_tier(tier_value).get("price_xof") or 0) < (tiers.get_tier(cur_tier).get("price_xof") or 0)
+        ):
+            # Never downgrade an active higher-tier subscription (e.g. buying
+            # Standard while Pro is active must not cut off paid Pro days):
+            # keep the higher tier and extend its paid validity.
+            expires = (cur_exp_dt + timedelta(days=days)).isoformat()
+            s.execute(
+                update(models.User)
+                .where(models.User.telegram_id == principal_id)
+                .values(tier=cur_tier, tier_expires_at=expires)
+            )
+        else:
+            expires = "" if tier_value == "free" else (now + timedelta(days=days)).isoformat()
+            s.execute(
+                update(models.User)
+                .where(models.User.telegram_id == principal_id)
+                .values(
+                    tier=tier_value,
+                    tier_expires_at=expires,
+                    credits_balance=allotment,
+                    credits_reset_at=(now + timedelta(days=30)).isoformat(),
+                )
+            )
 
 
 def get_today_token_usage(user_id: str) -> int:
@@ -449,7 +491,17 @@ def transition_payment_status(
             values["raw_json"] = raw_json
         if status == "paid":
             values["paid_at"] = datetime.now(timezone.utc).isoformat()
-        s.execute(update(models.Payment).where(models.Payment.id == row.id).values(**values))
+        # Conditional UPDATE on the observed status: concurrent duplicate webhooks
+        # race to update, and only ONE sees rowcount == 1 (transitioned=True), so
+        # tier/credit grants happen exactly once even under simultaneous delivery.
+        res = s.execute(
+            update(models.Payment)
+            .where(models.Payment.id == row.id, models.Payment.status == current)
+            .values(**values)
+        )
+        if not res.rowcount:
+            fresh = s.execute(select(models.Payment).where(models.Payment.id == row.id)).scalar_one_or_none()
+            return (_payment_row(fresh) if fresh is not None else None), False
         updated = _payment_row(row)
         updated.update({k: v for k, v in values.items() if k != "raw_json"})
         return updated, True
@@ -665,7 +717,7 @@ def _current_price(symbol: str) -> float | None:
             if (row.get("symbol") or "").strip().upper() == symbol:
                 return row.get("cours_actuel") or row.get("cours_veille")
         return None
-    stocks = fetch_palmares(period="veille", progression="tout")
+    stocks = fetch_palmares(period="veille", progression="tout", allow_live=False)
     for s in stocks:
         if (s.get("symbol") or "").strip().upper() == symbol:
             price = s.get("cours_actuel")
@@ -675,7 +727,20 @@ def _current_price(symbol: str) -> float | None:
             if veille is not None:
                 return veille
             break
-    row = load_price_on_or_before(symbol, date.today())
+    if asset_type_for(symbol) != "bond":
+        # Also consult the DB daily snapshot (instant, never scrapes).
+        try:
+            from app.services.market_data import get_snapshot
+
+            for r in get_snapshot() or []:
+                if (r.get("symbol") or "").strip().upper() == symbol:
+                    p = r.get("cours_actuel") or r.get("cours_veille")
+                    if p is not None:
+                        return p
+                    break
+        except Exception:
+            pass
+    row = load_price_on_or_before(symbol, date.today(), fetch_if_missing=False)
     return row["price"] if row else None
 
 
@@ -872,6 +937,29 @@ def portfolio_summary(telegram_id: int, sgi: str | None = None) -> dict[str, Any
     if total_cost and total_value > 0:
         gain_pct = round(gain_loss / total_cost * 100, 2)
         total_gain_loss_pct = round(total_gain_loss / total_cost * 100, 2)
+    # Variation du jour (FCFA et %) : comparer le cours courant à la clôture veille.
+    day_pl_fcfa = 0.0
+    day_prev_base = 0.0
+    day_known = 0
+    prev_map: dict[str, float | None] = {}
+    try:
+        for st in (fetch_palmares(period="veille", progression="tout", allow_live=False) or []):
+            psym = (st.get("symbol") or "").strip().upper()
+            if psym and st.get("cours_veille") is not None:
+                prev_map[psym] = float(st["cours_veille"])
+    except Exception:
+        prev_map = {}
+    for r in rows:
+        cur_p = r.get("current_price")
+        prev_p = prev_map.get(r["symbol"])
+        if cur_p is None or prev_p is None or prev_p <= 0:
+            continue
+        day_pl_fcfa += (cur_p - prev_p) * r["quantity"]
+        day_prev_base += prev_p * r["quantity"]
+        day_known += 1
+    gain_today = round(day_pl_fcfa, 2) if day_known else None
+    gain_today_pct = round(day_pl_fcfa / day_prev_base * 100.0, 2) if day_prev_base > 0 else None
+
     return {
         "total_cost_fcfa": round(total_cost, 2),
         "total_value_fcfa": round(total_value, 2),
@@ -880,8 +968,136 @@ def portfolio_summary(telegram_id: int, sgi: str | None = None) -> dict[str, Any
         "dividends_fcfa": dividends,
         "total_gain_loss_fcfa": total_gain_loss,
         "total_gain_loss_pct": total_gain_loss_pct,
+        "gain_loss_today_fcfa": gain_today,
+        "gain_loss_today_pct": gain_today_pct,
         "positions_count": len(rows),
         "lots_count": sum(len(r["lots"]) for r in rows),
+    }
+
+
+def portfolio_analytics(telegram_id: int, sgi: str | None = None) -> dict[str, Any]:
+    """Concentration, sector weights, expected dividend yield and weighted
+    valuation metrics of a portfolio (deterministic, local caches only)."""
+    from app.scrapers.sikafinance_financials import load_financials
+
+    rows = portfolio_with_prices(telegram_id, sgi=sgi)
+    total_value = 0.0
+    weights_rows: list[tuple[dict[str, Any], float]] = []
+    for r in rows:
+        v = r.get("current_value_fcfa") if r.get("current_value_fcfa") is not None else r.get("total_cost")
+        v = float(v or 0.0)
+        weights_rows.append((r, v))
+        total_value += v
+
+    sectors_map: dict[str, dict[str, float]] = {}
+    for r, v in weights_rows:
+        sec = (r.get("sector") or "").strip() or ("Obligations" if r.get("asset_type") == "bond" else "Non classé")
+        sectors_map.setdefault(sec, {"value": 0.0, "count": 0})
+        sectors_map[sec]["value"] += v
+        sectors_map[sec]["count"] += 1
+
+    sector_breakdown = []
+    for sec, info in sorted(sectors_map.items(), key=lambda kv: -kv[1]["value"]):
+        w = (info["value"] / total_value * 100.0) if total_value > 0 else 0.0
+        sector_breakdown.append({
+            "sector": sec, "value_fcfa": round(info["value"], 2),
+            "weight_pct": round(w, 2), "positions": int(info["count"]),
+        })
+
+    pos_weights = sorted(
+        [(r, (v / total_value * 100.0) if total_value > 0 else 0.0) for r, v in weights_rows],
+        key=lambda t: -t[1],
+    )
+    top1 = pos_weights[0][1] if pos_weights else 0.0
+    top3 = sum(w for _, w in pos_weights[:3])
+    herfindahl = sum((w / 100.0) ** 2 for _, w in pos_weights) if total_value > 0 else 0.0
+    eff_positions = round(1.0 / herfindahl, 2) if herfindahl > 0 else None
+
+    if not pos_weights:
+        conc_label = "Portefeuille vide"
+    elif top1 >= 35.0 or top3 >= 80.0:
+        conc_label = "Concentré"
+    elif top1 >= 25.0 or top3 >= 60.0:
+        conc_label = "Modérément concentré"
+    else:
+        conc_label = "Diversifié"
+
+    # Expected annual dividend cash flow from latest DPS per share (local fin cache)
+    est_div_fcfa = 0.0
+    est_div_known = False
+    weighted_per_num = 0.0
+    weighted_per_w = 0.0
+    weighted_beta_num = 0.0
+    weighted_beta_w = 0.0
+    fin_cache: dict[str, Any] = {}
+    for r, w_pct in pos_weights:
+        sym = r["symbol"]
+        if r.get("asset_type") == "bond":
+            continue
+        qty = r.get("quantity") or 0.0
+        if sym not in fin_cache:
+            try:
+                fin_cache[sym] = load_financials(sym)
+            except Exception:
+                fin_cache[sym] = None
+        fin = fin_cache[sym] or {}
+        inc_m = ((fin.get("income_statement") or {}).get("metrics") or {})
+        rat_m = ((fin.get("ratios") or {}).get("metrics") or {})
+        div_vals = ((inc_m.get("dividend") or {}).get("values") or {})
+        eps_vals = ((rat_m.get("eps") or {}).get("values") or {})
+        price = r.get("current_price")
+        dps = None
+        for yr in sorted(div_vals.keys(), reverse=True):
+            try:
+                v = float(div_vals[yr])
+                if v > 0 and (not price or v / price <= 0.15):
+                    dps = v
+                    break
+            except (TypeError, ValueError):
+                continue
+        if dps is not None and qty > 0:
+            est_div_fcfa += dps * qty
+            est_div_known = True
+        eps_latest = None
+        for yr in sorted(eps_vals.keys(), reverse=True):
+            try:
+                eps_latest = float(eps_vals[yr])
+                break
+            except (TypeError, ValueError):
+                continue
+        w_frac = (w_pct / 100.0)
+        if price and eps_latest and eps_latest > 0 and w_frac > 0:
+            pe = price / eps_latest
+            if 1.0 <= pe <= 60.0:
+                weighted_per_num += pe * w_frac
+                weighted_per_w += w_frac
+        if w_frac > 0:
+            b = None
+            if isinstance(fin.get("quant"), dict) and fin["quant"].get("beta") is not None:
+                try:
+                    b = float(fin["quant"]["beta"])
+                except (TypeError, ValueError):
+                    b = None
+            if b is not None and 0 < b < 5:
+                weighted_beta_num += b * w_frac
+                weighted_beta_w += w_frac
+
+    total_value_round = round(total_value, 2)
+    div_summary = portfolio_dividends_total(telegram_id, sgi=sgi)
+    return {
+        "total_value_fcfa": total_value_round,
+        "sector_breakdown": sector_breakdown,
+        "top_position_symbol": pos_weights[0][0]["symbol"] if pos_weights else None,
+        "top1_weight_pct": round(top1, 2) if pos_weights else None,
+        "top3_weight_pct": round(top3, 2) if pos_weights else None,
+        "sectors_count": len(sector_breakdown),
+        "effective_positions": eff_positions,
+        "concentration_label": conc_label,
+        "est_annual_dividends_fcfa": round(est_div_fcfa, 2) if est_div_known else 0.0,
+        "est_dividend_yield_pct": round(est_div_fcfa / total_value * 100.0, 2) if (total_value > 0 and est_div_known) else None,
+        "realized_dividends_fcfa": round(div_summary, 2),
+        "weighted_per": round(weighted_per_num / weighted_per_w, 2) if weighted_per_w > 0.3 else None,
+        "weighted_beta": round(weighted_beta_num / weighted_beta_w, 2) if weighted_beta_w > 0.3 else None,
     }
 
 
@@ -1034,9 +1250,12 @@ def portfolio_apply_import(telegram_id: int, content_hash: str, transactions: li
                     )
                     .order_by(models.Portfolio.buy_date, models.Portfolio.id)
                 ).scalars().all()
+                sold_cost_basis = 0.0
                 for lot in lots:
                     if remaining <= 0:
                         break
+                    take = min(float(lot.quantity), remaining)
+                    sold_cost_basis += take * float(lot.buy_price)
                     if lot.quantity > remaining:
                         lot.quantity -= remaining
                         remaining = 0.0
@@ -1045,6 +1264,26 @@ def portfolio_apply_import(telegram_id: int, content_hash: str, transactions: li
                         s.delete(lot)
                 if remaining > 1e-9:
                     raise ValueError(f"Vente supérieure aux titres détenus pour {tx['symbol']} chez {tx['sgi']}.")
+                realized = round(tx["amount"] - sold_cost_basis, 2)
+                s.execute(
+                    models.PortfolioTransaction.__table__.insert().values(
+                        telegram_id=telegram_id,
+                        portfolio_name="Principal",
+                        side="sell",
+                        symbol=tx["symbol"],
+                        quantity=tx["quantity"],
+                        price=tx["price"],
+                        amount=round(tx["amount"], 2),
+                        fees=0.0,
+                        realized_pl=realized,
+                        lot_id=None,
+                        ref_id=None,
+                        import_id=import_id,
+                        tx_date=tx["date"],
+                        sgi=tx["sgi"],
+                        note="Import SGI",
+                    )
+                )
                 sells += 1
         return {
             "ok": True,
@@ -1259,28 +1498,162 @@ def tracking_remove(telegram_id: int, symbol: str) -> dict[str, Any]:
 
 
 # --- Target alerts ---
-def target_add(telegram_id: int, symbol: str, target_price: float, direction: str = "above") -> dict[str, Any]:
-    symbol = (symbol or "").strip().upper()
-    if symbol not in _valid_symbols_all():
-        return {"ok": False, "error": f"{symbol} n'est pas un symbole BRVM coté (action ou obligation)."}
-    if target_price <= 0:
-        return {"ok": False, "error": "Le prix cible doit être positif."}
-    direction = (direction or "above").strip().lower()
-    if direction not in ("above", "below"):
-        direction = "above"
+MAX_ACTIVE_ALERTS_PER_USER = 100
+
+
+def _normalize_target_alert_input(
+    symbol: str, target_price: float | None, direction: str, alert_type: str,
+    frequency: str, note: str, indicator: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate & normalize rich alert fields. Returns (clean_dict, error_fr)."""
+    from app.services.alert_rules import ALERT_TYPES, FREQUENCIES, SMA_PERIODS
+
+    sym = (symbol or "").strip().upper()
+    is_stock = sym in get_valid_symbols()
+    is_known = sym in _valid_symbols_all()
+    if not is_known:
+        return None, f"{sym} n'est pas un symbole BRVM coté (action ou obligation)."
+    at = (alert_type or "price").strip().lower()
+    if at not in ALERT_TYPES:
+        return None, f"Type d'alerte invalide : {at}."
+    if not is_stock and at in ("rsi", "sma", "sma_cross", "per", "undervalued"):
+        return None, f"L'alerte « {at} » n'est disponible que sur les actions."
+    freq = (frequency or "once").strip().lower()
+    if freq not in FREQUENCIES:
+        freq = "once"
+    d = (direction or "above").strip().lower()
+    if d not in ("above", "below"):
+        d = "above"
+
+    ind = (indicator or "").strip()[:20]
+    tp: float
+    if at in ("sma", "sma_cross"):
+        tp = 0.0
+        if at == "sma":
+            try:
+                p = int(float(ind)) if ind else 50
+            except (TypeError, ValueError):
+                return None, "Période de moyenne mobile invalide."
+            if p not in SMA_PERIODS and not (2 <= p <= 300):
+                return None, "Période de moyenne mobile invalide (choisissez 10, 20, 30, 50, 100 ou 200)."
+            ind = str(p)
+        else:
+            ind = ""
+    else:
+        if target_price is None or isinstance(target_price, bool):
+            return None, "Le seuil de l'alerte est requis."
+        try:
+            tp = float(target_price)
+        except (TypeError, ValueError):
+            return None, "Le seuil de l'alerte doit être un nombre."
+        if at == "change_pct":
+            if not (-100.0 <= tp <= 1000.0):
+                return None, "La variation cible doit être comprise entre -100 % et +1000 %."
+            ind = ""
+        elif at == "rsi":
+            if not (0 < tp < 100):
+                return None, "Le seuil RSI doit être compris entre 0 et 100 (ex. 70 ou 30)."
+            ind = ""
+        elif at == "undervalued":
+            if not (-50.0 <= tp <= 300.0):
+                return None, "Le seuil de potentiel doit être compris entre -50 % et 300 %."
+            ind = ""
+        else:  # price, volume, per
+            if tp <= 0:
+                return None, "Le seuil doit être positif."
+            ind = ""
+
+    clean_note = " ".join(str(note or "").split())[:100]
+    return {
+        "symbol": sym, "target_price": tp, "direction": d, "alert_type": at,
+        "frequency": freq, "note": clean_note, "indicator": ind,
+    }, None
+
+
+def _alert_message_fr(row: dict[str, Any]) -> str:
+    from app.services.alert_rules import describe_alert
+
+    freq_txt = "Notification à chaque condition atteinte (max 1 fois/jour)." if row.get("frequency") == "daily" else "Notification une seule fois."
+    return f"Alerte définie pour {row['symbol']} : {describe_alert(row)}. {freq_txt}"
+
+
+def _batch_current_prices(symbols: list[str]) -> dict[str, float | None]:
+    out: dict[str, float | None] = {}
+    if not symbols:
+        return out
+    stocks: list[dict[str, Any]] = []
+    try:
+        stocks = fetch_palmares(period="veille", progression="tout", allow_live=False) or []
+    except Exception:
+        stocks = []
+    by_sym = {(s.get("symbol") or "").strip().upper(): s for s in stocks}
+    bond_rows = None
+    for sym in symbols:
+        if asset_type_for(sym) == "bond":
+            if bond_rows is None:
+                try:
+                    from app.services import market_data
+
+                    bond_rows = market_data.get_snapshot(asset_type="bond") or []
+                except Exception:
+                    bond_rows = []
+            row = next((r for r in bond_rows if (r.get("symbol") or "").strip().upper() == sym), None)
+            if row:
+                out[sym] = row.get("cours_actuel") or row.get("cours_veille")
+                continue
+        row = by_sym.get(sym)
+        if row:
+            p = row.get("cours_actuel") if row.get("cours_actuel") is not None else row.get("cours_veille")
+            if p is not None:
+                out[sym] = p
+                continue
+        out[sym] = _current_price(sym)
+    return out
+
+
+def target_add(
+    telegram_id: int, symbol: str, target_price: float | None = None, direction: str = "above",
+    *, alert_type: str = "price", frequency: str = "once", note: str = "", indicator: str = "",
+) -> dict[str, Any]:
+    clean, err = _normalize_target_alert_input(symbol, target_price, direction, alert_type, frequency, note, indicator)
+    if err or clean is None:
+        return {"ok": False, "error": err}
     get_or_create_user(telegram_id)
+    t = models.TargetAlert.__table__
     try:
         with db_engine.session_scope() as s:
-            s.execute(
-                models.TargetAlert.__table__.insert().values(
-                    telegram_id=telegram_id,
-                    symbol=symbol,
-                    target_price=target_price,
-                    direction=direction,
+            # Deduplicate active identical conditions (same threshold/type/direction/indicator)
+            existing = s.execute(
+                select(models.TargetAlert.id).where(
+                    models.TargetAlert.telegram_id == telegram_id,
+                    models.TargetAlert.symbol == clean["symbol"],
+                    models.TargetAlert.alert_type == clean["alert_type"],
+                    models.TargetAlert.target_price == clean["target_price"],
+                    models.TargetAlert.direction == clean["direction"],
+                    models.TargetAlert.indicator == clean["indicator"],
+                    models.TargetAlert.notified == 0,
                 )
-            )
-        dir_fr = "au-dessus" if direction == "above" else "en dessous"
-        return {"ok": True, "message": f"Alerte définie : notification quand {symbol} atteint {target_price} F CFA ({dir_fr})."}
+            ).scalars().first()
+            if existing is not None:
+                return {
+                    "ok": True, "id": int(existing), "deduplicated": True,
+                    "message": f"Cette alerte est déjà active sur {clean['symbol']}.",
+                }
+            active_count = s.execute(
+                select(func.count()).select_from(models.TargetAlert).where(
+                    models.TargetAlert.telegram_id == telegram_id,
+                    models.TargetAlert.notified == 0,
+                )
+            ).scalar_one()
+            if int(active_count or 0) >= MAX_ACTIVE_ALERTS_PER_USER:
+                return {"ok": False, "error": f"Limite de {MAX_ACTIVE_ALERTS_PER_USER} alertes actives atteinte."}
+            res = s.execute(t.insert().values(telegram_id=telegram_id, **clean))
+            new_id = res.inserted_primary_key[0] if res.inserted_primary_key else None
+        row_for_msg = {**clean}
+        return {
+            "ok": True, "id": int(new_id) if new_id is not None else None,
+            "message": _alert_message_fr(row_for_msg),
+        }
     except SQLAlchemyError:
         logger.exception("Database write failed")
         return {"ok": False, "error": _DB_ERROR}
@@ -1290,18 +1663,45 @@ def target_list(telegram_id: int) -> list[dict[str, Any]]:
     get_or_create_user(telegram_id)
     with db_engine.session_scope() as s:
         rows = s.execute(
-            select(
-                models.TargetAlert.id,
-                models.TargetAlert.symbol,
-                models.TargetAlert.target_price,
-                models.TargetAlert.direction,
-                models.TargetAlert.notified,
-                models.TargetAlert.created_at,
-            )
+            select(models.TargetAlert)
             .where(models.TargetAlert.telegram_id == telegram_id)
-            .order_by(models.TargetAlert.symbol)
-        ).mappings().all()
-        return [dict(r) for r in rows]
+            .order_by(models.TargetAlert.symbol, models.TargetAlert.id)
+        ).scalars().all()
+        items = [
+            {
+                "id": r.id,
+                "symbol": r.symbol,
+                "target_price": r.target_price,
+                "direction": r.direction,
+                "alert_type": r.alert_type or "price",
+                "frequency": r.frequency or "once",
+                "note": r.note or "",
+                "indicator": r.indicator or "",
+                "last_triggered_date": r.last_triggered_date or "",
+                "notified": r.notified,
+                "created_at": r.created_at,
+            }
+            for r in rows
+        ]
+    today = _today_utc()
+    syms = sorted({it["symbol"] for it in items})
+    prices = _batch_current_prices(syms)
+    names = get_symbol_to_name()
+    bond_meta = get_bond_metadata()
+    from app.services.alert_rules import describe_alert
+
+    out: list[dict[str, Any]] = []
+    for it in items:
+        sym = it["symbol"]
+        is_active = (it["notified"] == 0) or (it["frequency"] == "daily")
+        it["active"] = is_active
+        it["triggered_today"] = bool(it["last_triggered_date"] and it["last_triggered_date"] == today)
+        it["asset_type"] = asset_type_for(sym)
+        it["company_name"] = (bond_meta.get(sym) or {}).get("name") if it["asset_type"] == "bond" else (names.get(sym) or sym)
+        it["current_price"] = prices.get(sym)
+        it["description"] = describe_alert(it)
+        out.append(it)
+    return out
 
 
 def target_remove(telegram_id: int, symbol: str) -> dict[str, Any]:
@@ -1334,26 +1734,58 @@ def target_remove_by_id(telegram_id: int, alert_id: int) -> dict[str, Any]:
         return {"ok": False, "error": "Alerte introuvable."}
 
 
-def target_update(telegram_id: int, alert_id: int, *, target_price: float | None = None, direction: str | None = None) -> dict[str, Any]:
-    """Edit one alert's target price/direction (mobile API).
-
-    Any change re-arms the alert (notified back to False): the new condition
-    has not been evaluated yet.
-    """
+def target_update(
+    telegram_id: int, alert_id: int, *,
+    target_price: float | None = None, direction: str | None = None,
+    alert_type: str | None = None, frequency: str | None = None,
+    note: str | None = None, indicator: str | None = None,
+) -> dict[str, Any]:
+    """Edit one alert (mobile API). Any change re-arms the alert."""
     _ensure_ready()
     values: dict[str, Any] = {}
+    existing_type = None
+    if target_price is not None and alert_type is None:
+        try:
+            with db_engine.session_scope() as s0:
+                existing_type = s0.execute(
+                    select(models.TargetAlert.alert_type).where(
+                        models.TargetAlert.id == alert_id,
+                        models.TargetAlert.telegram_id == telegram_id,
+                    )
+                ).scalar_one_or_none()
+        except SQLAlchemyError:
+            existing_type = None
+    new_type = (alert_type or existing_type or "price").strip().lower()
     if target_price is not None:
-        if target_price <= 0:
+        if target_price <= 0 and new_type not in ("change_pct", "sma", "sma_cross"):
             return {"ok": False, "error": "Le prix cible doit être positif."}
+        if new_type == "rsi" and not (0 < target_price < 100):
+            return {"ok": False, "error": "Le seuil RSI doit être compris entre 0 et 100."}
         values["target_price"] = target_price
     if direction is not None:
         direction = direction.strip().lower()
         if direction not in ("above", "below"):
             return {"ok": False, "error": "Direction invalide (above/below)."}
         values["direction"] = direction
+    if alert_type is not None:
+        from app.services.alert_rules import ALERT_TYPES
+
+        if new_type not in ALERT_TYPES:
+            return {"ok": False, "error": "Type d'alerte invalide."}
+        values["alert_type"] = new_type
+    if frequency is not None:
+        f = frequency.strip().lower()
+        if f not in ("once", "daily"):
+            return {"ok": False, "error": "Fréquence invalide (once/daily)."}
+        values["frequency"] = f
+    if note is not None:
+        values["note"] = " ".join(str(note).split())[:100]
+    if indicator is not None:
+        values["indicator"] = str(indicator).strip()[:20]
     if not values:
         return {"ok": False, "error": "Rien à modifier."}
-    values["notified"] = False
+    values["notified"] = 0
+    values["last_triggered_date"] = ""
     with db_engine.session_scope() as s:
         res = s.execute(
             update(models.TargetAlert)
@@ -1366,53 +1798,72 @@ def target_update(telegram_id: int, alert_id: int, *, target_price: float | None
 
 
 def get_pending_alerts() -> list[dict[str, Any]]:
-    """All target alerts that are not yet notified."""
+    """Alerts due for evaluation: unnotified one-shot alerts + recurring daily alerts
+    not yet triggered today."""
     _ensure_ready()
+    today = _today_utc()
+    t = models.TargetAlert
     with db_engine.session_scope() as s:
         rows = s.execute(
-            select(
-                models.TargetAlert.id,
-                models.TargetAlert.telegram_id,
-                models.TargetAlert.symbol,
-                models.TargetAlert.target_price,
-                models.TargetAlert.direction,
-            ).where(models.TargetAlert.notified == 0)
-        ).mappings().all()
-        return [dict(r) for r in rows]
+            select(t)
+            .where(
+                t.notified == 0,
+                (t.frequency != "daily") | (t.last_triggered_date != today),
+            )
+        ).scalars().all()
+        return [
+            {
+                "id": r.id,
+                "telegram_id": r.telegram_id,
+                "symbol": r.symbol,
+                "target_price": r.target_price,
+                "direction": r.direction,
+                "alert_type": r.alert_type or "price",
+                "frequency": r.frequency or "once",
+                "note": r.note or "",
+                "indicator": r.indicator or "",
+                "last_triggered_date": r.last_triggered_date or "",
+            }
+            for r in rows
+        ]
 
 
-def mark_alert_notified(alert_id: int) -> None:
+def mark_alert_notified(alert_id: int, frequency: str = "once", day: str | None = None) -> None:
     _ensure_ready()
+    values: dict[str, Any]
+    if (frequency or "once") == "daily":
+        values = {"last_triggered_date": day or _today_utc()}
+    else:
+        values = {"notified": 1}
     with db_engine.session_scope() as s:
-        s.execute(
-            update(models.TargetAlert)
-            .where(models.TargetAlert.id == alert_id)
-            .values(notified=1)
-        )
+        s.execute(update(models.TargetAlert).where(models.TargetAlert.id == alert_id).values(**values))
 
 
 def check_targets_and_notify() -> list[tuple[int, str]]:
-    """For each pending alert, check current price; if target reached, return (telegram_id, message) and mark notified."""
+    """Evaluate pending alerts and return (telegram_id, message_fr) notifications."""
+    from app.services.alert_rules import evaluate_alert
+
     alerts = get_pending_alerts()
+    if not alerts:
+        return []
+    quotes: dict[str, dict[str, Any]] = {}
+    try:
+        for s in (fetch_palmares(period="veille", progression="tout") or []):
+            sym = (s.get("symbol") or "").strip().upper()
+            if sym:
+                quotes[sym] = s
+    except Exception as e:
+        logger.debug("Palmarès unavailable in check_targets_and_notify: %s", e)
+    deps: dict[str, Any] = {
+        "quotes": quotes,
+        "names": get_symbol_to_name(),
+    }
     to_send: list[tuple[int, str]] = []
     for a in alerts:
-        symbol = a["symbol"]
-        target = a["target_price"]
-        direction = a["direction"]
-        current = _current_price(symbol)
-        if current is None:
-            continue
-        triggered = False
-        if direction == "above" and current >= target:
-            triggered = True
-        elif direction == "below" and current <= target:
-            triggered = True
-        if triggered:
-            to_send.append((
-                a["telegram_id"],
-                f"Alert: {symbol} is now {current} F CFA (target {direction} {target} F CFA).",
-            ))
-            mark_alert_notified(a["id"])
+        triggered, message, _ = evaluate_alert(a, deps)
+        if triggered and message:
+            to_send.append((a["telegram_id"], message))
+            mark_alert_notified(a["id"], a.get("frequency", "once"))
     return to_send
 
 

@@ -1,5 +1,6 @@
 import '../../core/json_utils.dart';
 import 'market_models.dart';
+import 'investor_models.dart';
 
 /// Point d'historique de cours : {date, price}.
 class PricePoint {
@@ -49,6 +50,7 @@ class DividendItem {
     this.rendement,
     this.exDividende,
     this.datePaiement,
+    this.statusLabel,
   });
 
   factory DividendItem.fromJson(Map<String, dynamic> json) => DividendItem(
@@ -58,6 +60,7 @@ class DividendItem {
         rendement: asDouble(json['rendement']),
         exDividende: asString(json['ex_dividende']),
         datePaiement: asString(json['date_paiement']),
+        statusLabel: asString(json['status_label']),
       );
 
   final String? company;
@@ -66,6 +69,7 @@ class DividendItem {
   final double? rendement;
   final String? exDividende;
   final String? datePaiement;
+  final String? statusLabel;
 }
 
 /// Actualité liée à un titre.
@@ -118,19 +122,32 @@ String? _asTechnicalConfig(dynamic value) {
   return asString(value);
 }
 
-/// Score & signal du jour (0-100 + BUY/SELL/HOLD).
+/// Score & signal du jour (0-100 + signal français Achat/Accumuler/Neutre/Alléger).
 class AiScore {
-  const AiScore({this.day, this.score, this.signal});
+  const AiScore({
+    this.day,
+    this.score,
+    this.signal,
+    this.reasons = const <String>[],
+    this.technicalBlock,
+    this.fundamentalBlock,
+  });
 
   factory AiScore.fromJson(Map<String, dynamic> json) => AiScore(
         day: DateTime.tryParse(asString(json['day']) ?? ''),
         score: asDouble(json['score']),
         signal: asString(json['signal']),
+        reasons: asStringList(json['reasons']),
+        technicalBlock: asDouble(json['technical_block']),
+        fundamentalBlock: asDouble(json['fundamental_block']),
       );
 
   final DateTime? day;
   final double? score;
   final String? signal;
+  final List<String> reasons;
+  final double? technicalBlock;
+  final double? fundamentalBlock;
 }
 
 /// Actionnaire principal (pourcentage brut tel que publié, ex. « 61,39 »).
@@ -560,6 +577,11 @@ class SymbolDetail {
     this.newsError,
     this.prediction,
     this.score,
+    this.quoteStats,
+    this.valuation,
+    this.financials,
+    this.technicalsDetail,
+    this.officialEvents = const <StockNewsItem>[],
   });
 
   factory SymbolDetail.fromJson(String requestedSymbol, Map<String, dynamic> json) {
@@ -593,7 +615,27 @@ class SymbolDetail {
 
     // score : {} quand indisponible.
     final scoreMap = asMap(json['score']);
-    final score = scoreMap.isEmpty ? null : AiScore.fromJson(scoreMap);
+    final score = scoreMap.isEmpty || sectionError(scoreMap) != null ? null : AiScore.fromJson(scoreMap);
+
+    final qsMap = asMap(json['quote_stats']);
+    final quoteStats = qsMap.isEmpty || sectionError(qsMap) != null ? null : QuoteStats.fromJson(qsMap);
+
+    final valMap = asMap(json['valuation']);
+    final valuation = valMap.isEmpty || sectionError(valMap) != null ? null : ValuationPack.fromJson(valMap);
+
+    final finMap = asMap(json['financials']);
+    final financials = finMap.isEmpty || sectionError(finMap) != null || finMap['income_statement'] == null
+        ? null
+        : FinancialStatements.fromJson(finMap);
+
+    final tdMap = asMap(json['technicals_detail']);
+    final technicalsDetail = tdMap.isEmpty || tdMap['gauges'] == null
+        ? null
+        : TechnicalsDetail.fromJson(tdMap);
+
+    final officialEvents = asMapList(asMap(json['events'])['items'])
+        .map(StockNewsItem.fromJson)
+        .toList();
 
     return SymbolDetail(
       symbol: asString(json['symbol']) ?? requestedSymbol,
@@ -608,6 +650,11 @@ class SymbolDetail {
       newsError: newsError,
       prediction: prediction,
       score: score,
+      quoteStats: quoteStats,
+      valuation: valuation,
+      financials: financials,
+      technicalsDetail: technicalsDetail,
+      officialEvents: officialEvents,
     );
   }
 
@@ -636,6 +683,11 @@ class SymbolDetail {
 
   final PredictionInfo? prediction;
   final AiScore? score;
+  final QuoteStats? quoteStats;
+  final ValuationPack? valuation;
+  final FinancialStatements? financials;
+  final TechnicalsDetail? technicalsDetail;
+  final List<StockNewsItem> officialEvents;
 
   /// Nom de la société : quote → profile → prédiction.
   String? get companyName {

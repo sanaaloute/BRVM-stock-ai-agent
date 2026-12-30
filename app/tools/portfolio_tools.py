@@ -92,11 +92,21 @@ def _run_get_tracking(*, config: RunnableConfig, **kwargs: Any) -> str:
     return json.dumps(user_db.tracking_list(tid), default=str)
 
 
-def _run_target_add(symbol: str, target_price: float, direction: str = "above", *, config: RunnableConfig, **kwargs: Any) -> str:
+def _run_target_add(
+    symbol: str, target_price: float | None = None, direction: str = "above",
+    alert_type: str = "price", frequency: str = "once", note: str = "",
+    indicator: str = "", *, config: RunnableConfig, **kwargs: Any,
+) -> str:
     tid = _current_telegram_id(config)
     if tid is None:
         return json.dumps(_NO_USER_CONTEXT)
-    return json.dumps(user_db.target_add(tid, symbol, target_price, direction), default=str)
+    return json.dumps(
+        user_db.target_add(
+            tid, symbol, target_price, direction,
+            alert_type=alert_type, frequency=frequency, note=note, indicator=indicator,
+        ),
+        default=str,
+    )
 
 
 def _run_target_remove(symbol: str, *, config: RunnableConfig, **kwargs: Any) -> str:
@@ -158,7 +168,7 @@ get_tracking_tool = StructuredTool.from_function(
 target_add_tool = StructuredTool.from_function(
     func=_run_target_add,
     name="target_add",
-    description="Set a price alert: notify the user when the symbol goes above or below the target price (F CFA). direction: 'above' or 'below'.",
+    description="Set an alert on a BRVM stock/bond: price target (default), or alert_type change_pct / volume / rsi / sma / sma_cross / per / undervalued. direction 'above' or 'below', frequency 'once' or 'daily' (max 1/day), optional note.",
     args_schema=TargetAddInput,
 )
 target_remove_tool = StructuredTool.from_function(

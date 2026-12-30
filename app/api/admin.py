@@ -58,8 +58,10 @@ def _login_rate_limited(ip: str, username: str) -> bool:
             _login_hits.get(f"i:{ip}", []), _LOGIN_MAX_PER_IP, now
         )
         _login_hits[f"i:{ip}"] = ip_bucket
-        if len(_login_hits) > 10_000:  # keep the dict bounded
-            _login_hits.clear()
+        if len(_login_hits) > 10_000:  # prune expired buckets (never reset active ones)
+            stale = [k for k, v in _login_hits.items() if not v or now - v[-1] >= _LOGIN_WINDOW_SEC]
+            for k in stale:
+                _login_hits.pop(k, None)
     return limited or ip_limited
 
 
@@ -100,7 +102,7 @@ def admin_login(body: LoginBody, request: Request, response: Response) -> dict:
             status_code=503,
             detail="Admin dashboard is not configured (set ADMIN_PASSWORD and JWT_SECRET).",
         )
-    client = request.client.host if request.client else "unknown"
+    client = (request.headers.get("cf-connecting-ip") or "").strip() or (request.client.host if request.client else "unknown")
     username = (body.username or "").strip().lower()
     if _login_rate_limited(client, username):
         raise HTTPException(status_code=429, detail="Too many attempts. Retry in a minute.")

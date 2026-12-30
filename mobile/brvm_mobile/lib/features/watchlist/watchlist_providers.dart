@@ -9,16 +9,44 @@ import '../../core/ui.dart' show isCleanUserMessage;
 
 /// Titre suivi dans la watchlist.
 class WatchlistEntry {
-  const WatchlistEntry({required this.symbol, this.price});
+  const WatchlistEntry({
+    required this.symbol,
+    this.price,
+    this.name,
+    this.assetType = 'stock',
+    this.variationPct,
+    this.changeFcfa,
+    this.history = const <double>[],
+    this.upsidePct,
+    this.valuationLabel,
+  });
 
-  factory WatchlistEntry.fromJson(Map<String, dynamic> json) =>
-      WatchlistEntry(
+  factory WatchlistEntry.fromJson(Map<String, dynamic> json) => WatchlistEntry(
         symbol: asString(json['symbol']) ?? '',
         price: asDouble(json['price']),
+        name: asString(json['name']),
+        assetType: asString(json['asset_type']) ?? 'stock',
+        variationPct: asDouble(json['variation_pct']),
+        changeFcfa: asDouble(json['change_fcfa']),
+        history: (json['history'] as List<dynamic>? ?? const <dynamic>[])
+            .map(asDouble)
+            .whereType<double>()
+            .toList(),
+        upsidePct: asDouble(json['upside_pct']),
+        valuationLabel: asString(json['valuation_label']),
       );
 
   final String symbol;
   final double? price;
+  final String? name;
+  final String assetType; // 'stock' | 'bond'
+  final double? variationPct;
+  final double? changeFcfa;
+  final List<double> history;
+  final double? upsidePct;
+  final String? valuationLabel;
+
+  bool get isBond => assetType == 'bond';
 }
 
 /// Extrait le message `detail` d'une réponse d'erreur Dio.

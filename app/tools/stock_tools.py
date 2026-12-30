@@ -249,7 +249,8 @@ def _fetch_sgi_url(url: str, **kwargs: Any) -> str:
             "error": f"Hôte non autorisé : {host}. Seuls les sites de données BRVM connus (Rich Bourse, Sika Finance, BRVM, sites SGI) peuvent être consultés.",
         }, ensure_ascii=False)
     try:
-        resp = http_get(url, timeout=15, verify=True)
+        allowed = tuple(set(_sgi_allowed_hosts()) | {host})
+        resp = http_get(url, timeout=15, verify=True, allowed_hosts=allowed)
         resp.raise_for_status()
         from bs4 import BeautifulSoup
         soup = BeautifulSoup(resp.text, "html.parser")

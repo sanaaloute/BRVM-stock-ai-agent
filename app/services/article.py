@@ -29,9 +29,20 @@ _USER_AGENT = (
 
 def _host_allowed(url: str) -> bool:
     try:
-        host = (urlparse(url).hostname or "").lower()
+        p = urlparse(url)
+        if (p.scheme or "").lower() not in ("http", "https"):
+            return False
+        host = (p.hostname or "").lower()
     except ValueError:
         return False
+    if not host or host.endswith(".local") or host == "localhost":
+        return False
+    import ipaddress
+    try:
+        ipaddress.ip_address(host)
+        return False  # never fetch raw IP literals through the article reader
+    except ValueError:
+        pass
     return any(host == h or host.endswith("." + h) for h in _ALLOWED_HOSTS)
 
 
@@ -98,7 +109,7 @@ def _fetch_direct(url: str) -> dict[str, Any] | None:
     try:
         from app.utils.http_client import http_get
 
-        resp = http_get(url, timeout=30, headers={"User-Agent": _USER_AGENT})
+        resp = http_get(url, timeout=30, headers={"User-Agent": _USER_AGENT}, allowed_hosts=_ALLOWED_HOSTS)
         resp.raise_for_status()
         final_host = (urlparse(str(resp.url)).hostname or "").lower()
         if not any(final_host == h or final_host.endswith("." + h) for h in _ALLOWED_HOSTS):
@@ -255,6 +266,13 @@ def fetch_article(url: str) -> dict[str, Any] | None:
     for step in (_fetch_direct, _fetch_tavily, _fetch_browser):
         article = step(url)
         if article:
+            if len(_cache) >= 512:
+                expired = [k for k, (ts, _) in _cache.items() if now - ts >= _CACHE_TTL]
+                for k in expired:
+                    _cache.pop(k, None)
+            if len(_cache) >= 512:
+                oldest = min(_cache, key=lambda k: _cache[k][0])
+                _cache.pop(oldest, None)
             _cache[url] = (now, article)
             return article
     return None

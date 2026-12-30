@@ -10,6 +10,7 @@ class PalmaresStock {
     this.variationPct,
     this.volume,
     this.capitalisation,
+    this.sector,
     this.history = const <double>[],
   });
 
@@ -22,6 +23,7 @@ class PalmaresStock {
         asDouble(json['variation_pct']) ?? asDouble(json['variation']),
     volume: asDouble(json['volume']),
     capitalisation: asDouble(json['capitalisation']),
+    sector: asString(json['sector']),
     history: asDoubleList(json['history']),
   );
 
@@ -32,6 +34,7 @@ class PalmaresStock {
   final double? variationPct;
   final double? volume;
   final double? capitalisation;
+  final String? sector;
 
   /// Mini-historique (~1 mois de clôtures) fourni par le backend pour le
   /// sparkline des cartes du palmarès ; vide quand indisponible.

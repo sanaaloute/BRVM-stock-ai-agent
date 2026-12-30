@@ -61,6 +61,9 @@ class AppUser(Base):
     # chemin relatif dans le dossier des avatars).
     display_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     photo_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 1 once ownership of email/phone has been proven via OTP; 0 for accounts
+    # pre-registered by password only (OTP login claims & clears such passwords).
+    identifier_verified: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     is_active: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -197,6 +200,7 @@ class Portfolio(Base):
     )
     symbol: Mapped[str] = mapped_column(Text, nullable=False)
     sgi: Mapped[str | None] = mapped_column(Text, nullable=True)
+    portfolio_name: Mapped[str] = mapped_column(Text, nullable=False, server_default="Principal")
     buy_price: Mapped[float] = mapped_column(Float, nullable=False)
     buy_date: Mapped[str] = mapped_column(Text, nullable=False)
     quantity: Mapped[float] = mapped_column(Float, nullable=False, server_default="1")
@@ -243,6 +247,7 @@ class PortfolioDividend(Base):
     sgi: Mapped[str] = mapped_column(Text, nullable=False)
     symbol: Mapped[str] = mapped_column(Text, nullable=False)
     amount: Mapped[float] = mapped_column(Float, nullable=False)
+    portfolio_name: Mapped[str] = mapped_column(Text, nullable=False, server_default="Principal")
     payment_date: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -286,6 +291,11 @@ class TargetAlert(Base):
     symbol: Mapped[str] = mapped_column(Text, nullable=False)
     target_price: Mapped[float] = mapped_column(Float, nullable=False)
     direction: Mapped[str] = mapped_column(Text, nullable=False)
+    alert_type: Mapped[str] = mapped_column(Text, nullable=False, server_default="price")
+    frequency: Mapped[str] = mapped_column(Text, nullable=False, server_default="once")
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    indicator: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    last_triggered_date: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     notified: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -420,6 +430,78 @@ class AiPrediction(Base):
     signal: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     explanation: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     details_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class PortfolioAccount(Base):
+    """Named portfolio (real or virtual/simulation) owned by an app user."""
+
+    __tablename__ = "portfolio_accounts"
+    __table_args__ = (
+        UniqueConstraint("telegram_id", "name"),
+        Index("idx_portfolio_accounts_user", "telegram_id"),
+    )
+
+    id: Mapped[int] = mapped_column(_pk_int, primary_key=True, autoincrement=True)
+    telegram_id: Mapped[int] = mapped_column(_telegram_id_type, ForeignKey("users.telegram_id"), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    is_virtual: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    goal_type: Mapped[str] = mapped_column(Text, nullable=False, server_default="capital")
+    target_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target_date: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    expected_return_pct: Mapped[float] = mapped_column(Float, nullable=False, server_default="8")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class PortfolioTransaction(Base):
+    """Unified portfolio cash-flow & securities ledger (buy/sell/dividend/deposit/withdrawal)."""
+
+    __tablename__ = "portfolio_transactions"
+    __table_args__ = (
+        Index("idx_ptx_user_account", "telegram_id", "portfolio_name"),
+        Index("idx_ptx_user_side", "telegram_id", "side"),
+    )
+
+    id: Mapped[int] = mapped_column(_pk_int, primary_key=True, autoincrement=True)
+    telegram_id: Mapped[int] = mapped_column(_telegram_id_type, ForeignKey("users.telegram_id"), nullable=False)
+    portfolio_name: Mapped[str] = mapped_column(Text, nullable=False, server_default="Principal")
+    side: Mapped[str] = mapped_column(Text, nullable=False)
+    symbol: Mapped[str | None] = mapped_column(Text, nullable=True)
+    quantity: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+    price: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+    amount: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+    fees: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+    realized_pl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lot_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ref_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    import_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tx_date: Mapped[str] = mapped_column(Text, nullable=False)
+    sgi: Mapped[str] = mapped_column(Text, nullable=False, server_default="Non affecté")
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Notification(Base):
+    """Persistent in-app notification inbox (alerts, digests, system notices)."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        Index("idx_notifications_user_read", "telegram_id", "is_read"),
+    )
+
+    id: Mapped[int] = mapped_column(_pk_int, primary_key=True, autoincrement=True)
+    telegram_id: Mapped[int] = mapped_column(_telegram_id_type, ForeignKey("users.telegram_id"), nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False, server_default="alert")
+    title: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    body: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    symbol: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_read: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

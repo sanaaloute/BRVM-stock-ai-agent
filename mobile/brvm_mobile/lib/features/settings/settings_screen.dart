@@ -18,6 +18,7 @@ import '../portfolio/portfolio_providers.dart';
 import '../updates/app_update_providers.dart';
 import '../updates/update_dialog.dart';
 import 'settings_providers.dart';
+import 'otp_step_up.dart';
 
 /// Onglet « Moi » (Compte) : en-tête profil (icône personne, nom, coordonnées),
 /// synthèse du portefeuille, préférences (apparence), quota, contact WhatsApp,
@@ -48,69 +49,76 @@ class SettingsScreen extends ConsumerWidget {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: <Widget>[
-          _ProfileHeaderCard(user: user),
-          const SizedBox(height: 16),
-          const _PortfolioOverviewCard(),
-          const SizedBox(height: 16),
-          Text('Préférences', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          const _AppearanceCard(),
-          const SizedBox(height: 16),
-          Text('Utilisation', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          quota.when(
-            loading: () => const Card(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: LoadingView(),
-              ),
+            _ProfileHeaderCard(user: user),
+            const SizedBox(height: 16),
+            const _PortfolioOverviewCard(),
+            const SizedBox(height: 16),
+            Text(
+              'Ressources investisseur',
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-            error: (error, _) => Card(
-              child: ErrorView(
-                message: 'Quota indisponible.\n$error',
-                onRetry: () => ref.invalidate(quotaProvider),
-              ),
-            ),
-            data: (q) => _UsageCard(quota: q),
-          ),
-          const SizedBox(height: 16),
-          Text('Contact', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          const _ContactCard(),
-          const SizedBox(height: 16),
-          Text('À propos', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          const _AboutCard(),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.tonalIcon(
-              onPressed: () => _confirmSignOut(context, ref),
-              icon: const Icon(Icons.logout),
-              label: const Text('Se déconnecter'),
-            ),
-          ),
-          const SizedBox(height: 4),
-          SizedBox(
-            width: double.infinity,
-            child: TextButton.icon(
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (context) => _DeleteAccountDialog(
-                  hasPassword: user?.hasPassword ?? false,
+            const SizedBox(height: 8),
+            const _InvestorResourcesCard(),
+            const SizedBox(height: 16),
+            Text('Préférences', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            const _AppearanceCard(),
+            const SizedBox(height: 16),
+            Text('Utilisation', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            quota.when(
+              loading: () => const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: LoadingView(),
                 ),
               ),
-              icon: Icon(
-                Icons.delete_forever_outlined,
-                color: Theme.of(context).colorScheme.error,
+              error: (error, _) => Card(
+                child: ErrorView(
+                  message: 'Quota indisponible.\n$error',
+                  onRetry: () => ref.invalidate(quotaProvider),
+                ),
               ),
-              label: Text(
-                'Supprimer mon compte',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              data: (q) => _UsageCard(quota: q),
+            ),
+            const SizedBox(height: 16),
+            Text('Contact', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            const _ContactCard(),
+            const SizedBox(height: 16),
+            Text('À propos', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            const _AboutCard(),
+            const SizedBox(height: 24),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.tonalIcon(
+                onPressed: () => _confirmSignOut(context, ref),
+                icon: const Icon(Icons.logout),
+                label: const Text('Se déconnecter'),
               ),
             ),
-          ),
-          const SizedBox(height: 16),
+            const SizedBox(height: 4),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (context) => _DeleteAccountDialog(
+                    hasPassword: user?.hasPassword ?? false,
+                  ),
+                ),
+                icon: Icon(
+                  Icons.delete_forever_outlined,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                label: Text(
+                  'Supprimer mon compte',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
           ],
         ),
       ),
@@ -122,7 +130,9 @@ class SettingsScreen extends ConsumerWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Se déconnecter ?'),
-        content: const Text('Vous devrez vous reconnecter avec votre e-mail/numéro et votre mot de passe.'),
+        content: const Text(
+          'Vous devrez vous reconnecter avec votre e-mail/numéro et votre mot de passe.',
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -180,8 +190,9 @@ class _ProfileHeaderCard extends ConsumerWidget {
                             : (contact.isEmpty ? 'Utilisateur' : contact),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleLarge
-                            ?.copyWith(fontWeight: FontWeight.bold),
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                       if (hasName && contact.isNotEmpty) ...<Widget>[
                         const SizedBox(height: 4),
@@ -189,8 +200,9 @@ class _ProfileHeaderCard extends ConsumerWidget {
                           contact,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall
-                              ?.copyWith(color: colors.muted),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.muted,
+                          ),
                         ),
                       ],
                     ],
@@ -201,10 +213,10 @@ class _ProfileHeaderCard extends ConsumerWidget {
                   onPressed: currentUser == null
                       ? null
                       : () => showDialog<void>(
-                            context: context,
-                            builder: (context) =>
-                                _EditProfileDialog(user: currentUser),
-                          ),
+                          context: context,
+                          builder: (context) =>
+                              _EditProfileDialog(user: currentUser),
+                        ),
                   icon: const Icon(Icons.edit_outlined),
                 ),
               ],
@@ -212,7 +224,9 @@ class _ProfileHeaderCard extends ConsumerWidget {
             if (user?.hasTelegram ?? false) ...<Widget>[
               const SizedBox(height: 12),
               const _ContactRow(
-                  icon: Icons.send_outlined, text: 'Telegram lié'),
+                icon: Icons.send_outlined,
+                text: 'Telegram lié',
+              ),
             ],
             const Divider(height: 24),
             InkWell(
@@ -220,11 +234,11 @@ class _ProfileHeaderCard extends ConsumerWidget {
               onTap: currentUser == null
                   ? null
                   : () => showDialog<void>(
-                        context: context,
-                        builder: (context) => _ChangePasswordDialog(
-                          hasPassword: currentUser.hasPassword,
-                        ),
+                      context: context,
+                      builder: (context) => _ChangePasswordDialog(
+                        hasPassword: currentUser.hasPassword,
                       ),
+                    ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(
@@ -345,7 +359,8 @@ class _EditProfileDialog extends ConsumerStatefulWidget {
   ConsumerState<_EditProfileDialog> createState() => _EditProfileDialogState();
 }
 
-class _EditProfileDialogState extends ConsumerState<_EditProfileDialog> {
+class _EditProfileDialogState extends ConsumerState<_EditProfileDialog>
+    with OtpStepUpDialogState<_EditProfileDialog> {
   static const int _maxPhotoBytes = 2 * 1024 * 1024;
 
   final _formKey = GlobalKey<FormState>();
@@ -376,6 +391,7 @@ class _EditProfileDialogState extends ConsumerState<_EditProfileDialog> {
     _emailController.dispose();
     _phoneController.dispose();
     _passwordController.dispose();
+    disposeOtp();
     super.dispose();
   }
 
@@ -407,8 +423,9 @@ class _EditProfileDialogState extends ConsumerState<_EditProfileDialog> {
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     if (_hasPassword && _passwordController.text.isEmpty) {
-      setState(() =>
-          _error = 'Confirmez votre mot de passe actuel pour enregistrer.');
+      setState(
+        () => _error = 'Confirmez votre mot de passe actuel pour enregistrer.',
+      );
       return;
     }
     setState(() {
@@ -423,11 +440,13 @@ class _EditProfileDialogState extends ConsumerState<_EditProfileDialog> {
       email: _emailController.text.trim(),
       phone: _phoneController.text.trim(),
       currentPassword: _hasPassword ? _passwordController.text : null,
+      otpCode: needsOtp ? otpController.text.trim() : null,
     );
     if (message != null) {
       if (!mounted) return;
       setState(() {
         _saving = false;
+        trackOtpMessage(message);
         _error = message;
       });
       return;
@@ -457,7 +476,8 @@ class _EditProfileDialogState extends ConsumerState<_EditProfileDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final photo = _photoBytes ??
+    final photo =
+        _photoBytes ??
         (_photoRemoved ? null : ref.watch(userPhotoProvider).valueOrNull);
     return AlertDialog(
       title: const Text('Modifier le profil'),
@@ -489,8 +509,10 @@ class _EditProfileDialogState extends ConsumerState<_EditProfileDialog> {
                     children: <Widget>[
                       TextButton.icon(
                         onPressed: _saving ? null : _pickPhoto,
-                        icon: const Icon(Icons.photo_library_outlined,
-                            size: 18),
+                        icon: const Icon(
+                          Icons.photo_library_outlined,
+                          size: 18,
+                        ),
                         label: const Text('Changer la photo'),
                       ),
                       if (photo != null)
@@ -498,11 +520,14 @@ class _EditProfileDialogState extends ConsumerState<_EditProfileDialog> {
                           onPressed: _saving
                               ? null
                               : () => setState(() {
-                                    _photoBytes = null;
-                                    _photoRemoved = true;
-                                  }),
-                          icon: Icon(Icons.delete_outline,
-                              size: 18, color: colors.error),
+                                  _photoBytes = null;
+                                  _photoRemoved = true;
+                                }),
+                          icon: Icon(
+                            Icons.delete_outline,
+                            size: 18,
+                            color: colors.error,
+                          ),
                           label: Text(
                             'Retirer',
                             style: TextStyle(color: colors.error),
@@ -547,6 +572,12 @@ class _EditProfileDialogState extends ConsumerState<_EditProfileDialog> {
                 controller: _passwordController,
                 label: 'Mot de passe actuel (confirmation)',
               ),
+            if (needsOtp)
+              OtpStepUpField(
+                controller: otpController,
+                sending: sendingOtp,
+                onSend: sendStepUpCode,
+              ),
             if (_error != null) FormError(message: _error!),
           ],
         ),
@@ -583,8 +614,8 @@ class _ChangePasswordDialog extends ConsumerStatefulWidget {
       _ChangePasswordDialogState();
 }
 
-class _ChangePasswordDialogState
-    extends ConsumerState<_ChangePasswordDialog> {
+class _ChangePasswordDialogState extends ConsumerState<_ChangePasswordDialog>
+    with OtpStepUpDialogState<_ChangePasswordDialog> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _currentController;
   late final TextEditingController _newController;
@@ -605,6 +636,7 @@ class _ChangePasswordDialogState
     _currentController.dispose();
     _newController.dispose();
     _confirmController.dispose();
+    disposeOtp();
     super.dispose();
   }
 
@@ -616,13 +648,17 @@ class _ChangePasswordDialogState
     }
     final newPassword = _newController.text;
     if (newPassword.length < 6) {
-      setState(() => _error =
-          'Le nouveau mot de passe doit contenir au moins 6 caractères.');
+      setState(
+        () => _error =
+            'Le nouveau mot de passe doit contenir au moins 6 caractères.',
+      );
       return;
     }
     if (newPassword != _confirmController.text) {
-      setState(() => _error =
-          'La confirmation ne correspond pas au nouveau mot de passe.');
+      setState(
+        () => _error =
+            'La confirmation ne correspond pas au nouveau mot de passe.',
+      );
       return;
     }
     setState(() {
@@ -632,10 +668,12 @@ class _ChangePasswordDialogState
     // Capturé avant la fermeture : le contexte du dialogue est désactivé
     // par pop().
     final messenger = ScaffoldMessenger.of(context);
-    final message = await ref.read(authStateProvider.notifier).changePassword(
-          currentPassword:
-              widget.hasPassword ? _currentController.text : null,
+    final message = await ref
+        .read(authStateProvider.notifier)
+        .changePassword(
+          currentPassword: widget.hasPassword ? _currentController.text : null,
           newPassword: newPassword,
+          otpCode: needsOtp ? otpController.text.trim() : null,
         );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -645,16 +683,21 @@ class _ChangePasswordDialogState
         const SnackBar(content: Text('Mot de passe mis à jour.')),
       );
     } else {
-      setState(() => _error = message);
+      setState(() {
+        trackOtpMessage(message);
+        _error = message;
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(widget.hasPassword
-          ? 'Changer le mot de passe'
-          : 'Définir un mot de passe'),
+      title: Text(
+        widget.hasPassword
+            ? 'Changer le mot de passe'
+            : 'Définir un mot de passe',
+      ),
       scrollable: true,
       content: Form(
         key: _formKey,
@@ -677,6 +720,12 @@ class _ChangePasswordDialogState
               controller: _confirmController,
               label: 'Confirmer le nouveau mot de passe',
             ),
+            if (needsOtp)
+              OtpStepUpField(
+                controller: otpController,
+                sending: sendingOtp,
+                onSend: sendStepUpCode,
+              ),
             if (_error != null) FormError(message: _error!),
           ],
         ),
@@ -721,10 +770,9 @@ class _ContactRow extends StatelessWidget {
             child: Text(
               text,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: colors.muted),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: colors.muted),
             ),
           ),
         ],
@@ -889,7 +937,8 @@ class _DeleteAccountDialog extends ConsumerStatefulWidget {
       _DeleteAccountDialogState();
 }
 
-class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
+class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog>
+    with OtpStepUpDialogState<_DeleteAccountDialog> {
   late final TextEditingController _passwordController;
   String? _error;
   bool _deleting = false;
@@ -903,6 +952,7 @@ class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
   @override
   void dispose() {
     _passwordController.dispose();
+    disposeOtp();
     super.dispose();
   }
 
@@ -916,8 +966,11 @@ class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
       _error = null;
       _deleting = true;
     });
-    final message = await ref.read(authStateProvider.notifier).deleteAccount(
+    final message = await ref
+        .read(authStateProvider.notifier)
+        .deleteAccount(
           password: widget.hasPassword ? _passwordController.text : null,
+          otpCode: needsOtp ? otpController.text.trim() : null,
         );
     if (!mounted) return;
     if (message == null) {
@@ -925,6 +978,7 @@ class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
     } else {
       setState(() {
         _deleting = false;
+        trackOtpMessage(message);
         _error = message;
       });
     }
@@ -970,6 +1024,15 @@ class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
               ),
             ),
           ],
+          if (needsOtp)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: OtpStepUpField(
+                controller: otpController,
+                sending: sendingOtp,
+                onSend: sendStepUpCode,
+              ),
+            ),
           if (_error != null) FormError(message: _error!),
         ],
       ),
@@ -1009,8 +1072,11 @@ class _AppearanceCard extends ConsumerWidget {
         padding: const EdgeInsets.all(12),
         child: Row(
           children: <Widget>[
-            Icon(Icons.brightness_6_outlined,
-                size: 20, color: Theme.of(context).colorScheme.muted),
+            Icon(
+              Icons.brightness_6_outlined,
+              size: 20,
+              color: Theme.of(context).colorScheme.muted,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: SegmentedButton<ThemeMode>(
@@ -1078,10 +1144,9 @@ class _ContactCard extends StatelessWidget {
         title: const Text('Contactez-nous'),
         subtitle: Text(
           'Discutez avec nous sur WhatsApp',
-          style: Theme.of(context)
-              .textTheme
-              .bodySmall
-              ?.copyWith(color: colors.muted),
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: colors.muted),
         ),
         trailing: Icon(Icons.open_in_new, size: 18, color: colors.muted),
         onTap: () => _openWhatsApp(context),
@@ -1115,8 +1180,7 @@ class _AboutCardState extends ConsumerState<_AboutCard> {
     try {
       final info = await PackageInfo.fromPlatform();
       if (mounted) {
-        setState(
-            () => _version = '${info.version} (${info.buildNumber})');
+        setState(() => _version = '${info.version} (${info.buildNumber})');
       }
     } catch (_) {
       // Version indisponible (tests) : la ligne version reste masquée.
@@ -1144,8 +1208,11 @@ class _AboutCardState extends ConsumerState<_AboutCard> {
                     color: colors.primary.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: Icon(Icons.candlestick_chart,
-                      color: colors.primary, size: 28),
+                  child: Icon(
+                    Icons.candlestick_chart,
+                    color: colors.primary,
+                    size: 28,
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1154,15 +1221,17 @@ class _AboutCardState extends ConsumerState<_AboutCard> {
                     children: <Widget>[
                       Text(
                         AppConfig.appName,
-                        style: theme.textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.bold),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                       if (_version.isNotEmpty) ...<Widget>[
                         const SizedBox(height: 2),
                         Text(
                           'Version $_version',
-                          style: theme.textTheme.bodySmall
-                              ?.copyWith(color: colors.muted),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.muted,
+                          ),
                         ),
                       ],
                     ],
@@ -1173,8 +1242,10 @@ class _AboutCardState extends ConsumerState<_AboutCard> {
             const SizedBox(height: 12),
             Text(
               AppConfig.appDescription,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: colors.muted, height: 1.4),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.muted,
+                height: 1.4,
+              ),
             ),
             const Divider(height: 24),
             InkWell(
@@ -1184,8 +1255,11 @@ class _AboutCardState extends ConsumerState<_AboutCard> {
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(
                   children: <Widget>[
-                    Icon(Icons.description_outlined,
-                        size: 18, color: colors.muted),
+                    Icon(
+                      Icons.description_outlined,
+                      size: 18,
+                      color: colors.muted,
+                    ),
                     const SizedBox(width: 10),
                     const Expanded(
                       child: Text('Conditions générales d’utilisation'),
@@ -1201,10 +1275,8 @@ class _AboutCardState extends ConsumerState<_AboutCard> {
                 width: double.infinity,
                 child: FilledButton.icon(
                   onPressed: openStoreListing,
-                  icon: const Icon(Icons.system_update_alt_outlined,
-                      size: 18),
-                  label:
-                      Text('Mettre à jour vers ${update.latestVersion}'),
+                  icon: const Icon(Icons.system_update_alt_outlined, size: 18),
+                  label: Text('Mettre à jour vers ${update.latestVersion}'),
                 ),
               ),
             ],
@@ -1214,20 +1286,75 @@ class _AboutCardState extends ConsumerState<_AboutCard> {
                 children: <Widget>[
                   Text(
                     'Conçu et développé par',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: colors.muted),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.muted,
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     AppConfig.designerName,
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _InvestorResourcesCard extends StatelessWidget {
+  const _InvestorResourcesCard();
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Column(
+        children: <Widget>[
+          ListTile(
+            leading: const Icon(Icons.notifications_outlined),
+            title: const Text('Mes notifications'),
+            trailing: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[Icon(Icons.chevron_right)],
+            ),
+            onTap: () => context.push('/notifications'),
+          ),
+          const Divider(height: 1, indent: 56),
+          ListTile(
+            leading: const Icon(Icons.compare_arrows),
+            title: const Text('Comparer des actions'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/marche/comparer'),
+          ),
+          const Divider(height: 1, indent: 56),
+          ListTile(
+            leading: const Icon(Icons.grid_view_outlined),
+            title: const Text('Heatmap du marché'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/marche/heatmap'),
+          ),
+          const Divider(height: 1, indent: 56),
+          ListTile(
+            leading: const Icon(Icons.emoji_events_outlined),
+            title: const Text('Classement des SGI'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/sgi/classement'),
+          ),
+          const Divider(height: 1, indent: 56),
+          ListTile(
+            leading: const Icon(Icons.school_outlined),
+            title: const Text('Apprendre la BRVM'),
+            subtitle: const Text('Guides pratiques de l\'investisseur'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/apprendre'),
+          ),
+        ],
       ),
     );
   }

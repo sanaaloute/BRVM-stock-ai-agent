@@ -147,8 +147,12 @@ class GetTrackingInput(BaseModel):
 
 class TargetAddInput(BaseModel):
     symbol: str = Field(description="BRVM symbol.")
-    target_price: float = Field(description="Target price in F CFA.")
-    direction: str = Field(default="above", description="Notify when price goes 'above' or 'below' target.")
+    target_price: float | None = Field(default=None, description="Threshold value: price in F CFA (price), % change (change_pct, signed), shares count (volume), RSI level 0-100 (rsi), PER x (per), or min upside % (undervalued). Omit for sma / sma_cross.")
+    direction: str = Field(default="above", description="Notify when metric goes 'above' or 'below' target.")
+    alert_type: str = Field(default="price", description="Alert kind: price | change_pct | volume | rsi | sma | sma_cross | per | undervalued.")
+    frequency: str = Field(default="once", description="once (single notification) or daily (at most once per day while condition holds).")
+    note: str = Field(default="", description="Optional personal reminder note (max 100 chars) included in the push.")
+    indicator: str = Field(default="", description="For alert_type='sma': moving average period (e.g. '20', '50', '200').")
 
 
 class TargetRemoveInput(BaseModel):
@@ -237,4 +241,37 @@ class GetMarketRecommendationsInput(BaseModel):
 
 
 class GetPortfolioAdviceInput(BaseModel):
+    pass
+
+
+# Valuation / financial statements / technical indicators (valuation_tools.py)
+class GetStockValuationInput(BaseModel):
+    symbol: str = Field(description="BRVM stock symbol (e.g. SNTS, BOAC, SLBC) to evaluate fair value and undervaluation/overvaluation.")
+
+
+class GetValuationScreenInput(BaseModel):
+    sort: str = Field(
+        default="upside",
+        description="Ranking criterion: upside (potential to fair value, default), per (lowest PER), yield (highest dividend yield), pbr (lowest PBR), roe (highest ROE), health (best fundamental checklist).",
+    )
+    filter: str = Field(
+        default="all",
+        description="Universe filter: all | undervalued | overvalued | high_yield (dividend yield >= 4%).",
+    )
+    limit: int = Field(default=8, ge=1, le=15, description="Max stocks to return (1-15, default 8).")
+
+
+class GetFinancialStatementsInput(BaseModel):
+    symbol: str = Field(description="BRVM stock symbol (e.g. BOAC, SNTS, SLBC) for balance sheet, income statement and ratios.")
+
+
+class GetTechnicalIndicatorsInput(BaseModel):
+    symbol: str = Field(description="BRVM symbol for full technical indicator analysis (moving averages, oscillators, gauges).")
+
+
+class GetGuruScorecardInput(BaseModel):
+    symbol: str = Field(description="BRVM stock symbol (e.g. SNTS, BOAC, SLBC) to evaluate against investor-style value/GARP/quality/dividend checklists.")
+
+
+class GetPortfolioHealthInput(BaseModel):
     pass

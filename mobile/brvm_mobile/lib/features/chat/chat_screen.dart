@@ -28,6 +28,7 @@ class ChatScreen extends ConsumerStatefulWidget {
 
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _inputController = TextEditingController();
+  final _inputFocusNode = FocusNode();
   final _scrollController = ScrollController();
 
   /// Clé de la famille chatProvider. Conversation vierge : dépend de
@@ -36,10 +37,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   late String _threadKey;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _consumeDraft());
+  }
+
+  @override
   void dispose() {
     _inputController.dispose();
+    _inputFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _consumeDraft() {
+    if (!mounted) return;
+    final draft = ref.read(chatDraftProvider);
+    if (draft == null || draft.trim().isEmpty) return;
+    ref.read(chatDraftProvider.notifier).state = null;
+    if (ref.read(chatProvider(_threadKey)).isSending) {
+      // Conversation déjà en cours d'envoi : pré-remplir sans double envoi.
+      _inputController.text = draft.trim();
+      return;
+    }
+    _inputController.text = draft.trim();
+    _send();
   }
 
   void _scrollToBottom() {
@@ -79,6 +101,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final chat = ref.watch(chatProvider(_threadKey));
 
     ref.listen(chatProvider(_threadKey), (_, _) => _scrollToBottom());
+    ref.listen<String?>(chatDraftProvider, (_, next) {
+      if (next != null && next.trim().isNotEmpty) _consumeDraft();
+    });
 
     return Scaffold(
       appBar: KoraAppBar(
@@ -104,7 +129,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ? const LoadingView(message: 'Chargement de la conversation…')
                 : chat.messages.isEmpty
                     ? _ChatHint(
-                        onSuggestion: (s) => _inputController.text = s,
+                        onSuggestion: (s) {
+                          _inputController.text = s;
+                          _inputFocusNode.requestFocus();
+                        },
                       )
                     : ListView.builder(
                         controller: _scrollController,
@@ -143,6 +171,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     child: TextField(
                       key: const Key('chat-input'),
                       controller: _inputController,
+                      focusNode: _inputFocusNode,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _send(),
                       minLines: 1,

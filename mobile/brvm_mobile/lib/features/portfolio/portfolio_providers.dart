@@ -196,12 +196,12 @@ final portfolioProvider =
 
 /// Synthèse du portefeuille pour la page Compte : toujours NON filtrée par
 /// SGI (contrairement à [portfolioProvider], qui suit le filtre de l'onglet).
-final accountPortfolioProvider = FutureProvider.autoDispose<PortfolioData>(
-  (ref) {
-    ref.watch(currentUserIdProvider);
-    return ref.watch(portfolioRepositoryProvider).get();
-  },
-);
+final accountPortfolioProvider = FutureProvider.autoDispose<PortfolioData>((
+  ref,
+) {
+  ref.watch(currentUserIdProvider);
+  return ref.watch(portfolioRepositoryProvider).get();
+});
 
 class PortfolioNotifier extends AsyncNotifier<PortfolioData> {
   @override
@@ -319,3 +319,6 @@ final portfolioHistoryProvider = FutureProvider.autoDispose
           .watch(portfolioRepositoryProvider)
           .getHistory(query.days, sgi: query.sgi);
     });
+
+/// Masquage de confidentialité des montants du portefeuille (icône œil).
+final hidePortfolioAmountsProvider = StateProvider<bool>((ref) => false);

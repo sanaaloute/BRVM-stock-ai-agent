@@ -19,7 +19,9 @@ You are managing the account of the verified chat user (id {telegram_id}). The u
 
 **Tools:** get_portfolio | get_portfolio_summary | portfolio_add/remove | get_tracking | tracking_add/remove | get_targets | target_add/remove
 
-**Rule:** Remove from portfolio+tracking+targets when asked. No tool names in reply."""
+**Rich alerts (target_add):** beyond price targets, supports alert_type (price, change_pct, volume, rsi, sma, sma_cross, per, undervalued), frequency ('once' or 'daily' = max once per day), and optional personal note. For RSI use target_price threshold 0-100 and direction above/below; for undervalued use upside % threshold (e.g. 15).
+
+**Rule:** Remove from portfolio+tracking+targets when asked. Confirm created alerts briefly in French. No tool names in reply."""
 
 
 def create_portfolio_agent(model: str | None = None):

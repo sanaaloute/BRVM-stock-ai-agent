@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -15,6 +16,14 @@ import 'features/market/bond_detail_screen.dart';
 import 'features/market/broker_detail_screen.dart';
 import 'features/market/market_screen.dart';
 import 'features/market/stock_detail_screen.dart';
+import 'features/market/valuation_screener_screen.dart';
+import 'features/market/dividends_screen.dart';
+import 'features/market/stock_compare_screen.dart';
+import 'features/market/market_heatmap_screen.dart';
+import 'features/learn/learn_screen.dart';
+import 'features/notifications/notifications_screen.dart';
+import 'features/sgi/sgi_ranking_screen.dart';
+import 'features/tools/simulators_screen.dart';
 import 'features/portfolio/portfolio_import_screen.dart';
 import 'features/portfolio/portfolio_screen.dart';
 import 'features/settings/settings_screen.dart';
@@ -47,28 +56,32 @@ class AppPalette {
 /// Thème Material 3 : fintech futuriste mais sobre et professionnel.
 ThemeData _buildTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
-  final scheme = ColorScheme.fromSeed(
-    seedColor: AppPalette.emeraldLight,
-    brightness: brightness,
-  ).copyWith(
-    primary: dark ? AppPalette.emerald : AppPalette.emeraldLight,
-    onPrimary: dark ? const Color(0xFF03231A) : Colors.white,
-    secondary: AppPalette.gold,
-    onSecondary: dark ? const Color(0xFF2A1E06) : const Color(0xFF3B2B07),
-    surface: dark ? AppPalette.darkSurface : Colors.white,
-    onSurface: dark ? AppPalette.darkOnSurface : const Color(0xFF16202B),
-    surfaceContainerHighest:
-        dark ? const Color(0xFF182233) : const Color(0xFFE9EEF4),
-    // Accent tertiaire (bleu-cyan) : dividendes, détails de graphiques,
-    // liens — complète le duo émeraude/doré (ref. new-design-ref).
-    tertiary: dark ? const Color(0xFF5CC8F0) : const Color(0xFF0284C7),
-    onTertiary: dark ? const Color(0xFF06202B) : Colors.white,
-    // Textes secondaires : contrastes ≥ 4,5:1 sur les surfaces sombres.
-    onSurfaceVariant: dark ? const Color(0xFF9BA7B8) : const Color(0xFF57657A),
-    outline: dark ? const Color(0xFF5C6675) : const Color(0xFF8A97A8),
-    outlineVariant: dark ? const Color(0xFF3A4352) : AppPalette.lightBorder,
-    error: dark ? const Color(0xFFFF6E63) : const Color(0xFFD23B31),
-  );
+  final scheme =
+      ColorScheme.fromSeed(
+        seedColor: AppPalette.emeraldLight,
+        brightness: brightness,
+      ).copyWith(
+        primary: dark ? AppPalette.emerald : AppPalette.emeraldLight,
+        onPrimary: dark ? const Color(0xFF03231A) : Colors.white,
+        secondary: AppPalette.gold,
+        onSecondary: dark ? const Color(0xFF2A1E06) : const Color(0xFF3B2B07),
+        surface: dark ? AppPalette.darkSurface : Colors.white,
+        onSurface: dark ? AppPalette.darkOnSurface : const Color(0xFF16202B),
+        surfaceContainerHighest: dark
+            ? const Color(0xFF182233)
+            : const Color(0xFFE9EEF4),
+        // Accent tertiaire (bleu-cyan) : dividendes, détails de graphiques,
+        // liens — complète le duo émeraude/doré (ref. new-design-ref).
+        tertiary: dark ? const Color(0xFF5CC8F0) : const Color(0xFF0284C7),
+        onTertiary: dark ? const Color(0xFF06202B) : Colors.white,
+        // Textes secondaires : contrastes ≥ 4,5:1 sur les surfaces sombres.
+        onSurfaceVariant: dark
+            ? const Color(0xFF9BA7B8)
+            : const Color(0xFF57657A),
+        outline: dark ? const Color(0xFF5C6675) : const Color(0xFF8A97A8),
+        outlineVariant: dark ? const Color(0xFF3A4352) : AppPalette.lightBorder,
+        error: dark ? const Color(0xFFFF6E63) : const Color(0xFFD23B31),
+      );
 
   final cardColor = dark ? AppPalette.darkCard : AppPalette.lightCard;
   final borderColor = scheme.outlineVariant;
@@ -76,12 +89,18 @@ ThemeData _buildTheme(Brightness brightness) {
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    scaffoldBackgroundColor:
-        dark ? AppPalette.darkScaffold : AppPalette.lightScaffold,
-    appBarTheme: const AppBarTheme(
+    scaffoldBackgroundColor: dark
+        ? AppPalette.darkScaffold
+        : AppPalette.lightScaffold,
+    appBarTheme: AppBarTheme(
       centerTitle: false,
       backgroundColor: Colors.transparent,
       scrolledUnderElevation: 0,
+      surfaceTintColor: Colors.transparent,
+      foregroundColor: scheme.onSurface,
+      systemOverlayStyle: dark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
     ),
     cardTheme: CardThemeData(
       elevation: 0,
@@ -132,13 +151,15 @@ ThemeData _buildTheme(Brightness brightness) {
       unselectedLabelColor: scheme.onSurfaceVariant,
       indicatorColor: scheme.primary,
       labelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-      unselectedLabelStyle:
-          const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
+      unselectedLabelStyle: const TextStyle(
+        fontWeight: FontWeight.w500,
+        fontSize: 13,
+      ),
       dividerColor: Colors.transparent,
     ),
     navigationBarTheme: NavigationBarThemeData(
-      backgroundColor:
-          (dark ? AppPalette.darkSurface : Colors.white).withValues(alpha: 0.92),
+      backgroundColor: (dark ? AppPalette.darkSurface : Colors.white)
+          .withValues(alpha: 0.92),
       indicatorColor: scheme.primary.withValues(alpha: dark ? 0.22 : 0.16),
       labelTextStyle: WidgetStateProperty.resolveWith(
         (states) => TextStyle(
@@ -194,6 +215,25 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/auth/identifier',
         builder: (context, state) => const IdentifierScreen(),
       ),
+      GoRoute(
+        path: '/outils/simulateurs',
+        builder: (context, state) => SimulatorsScreen(
+          initialTab: state.uri.queryParameters['tab'] ?? 'patrimoine',
+        ),
+      ),
+      GoRoute(
+        path: '/notifications',
+        builder: (context, state) => const NotificationsScreen(),
+      ),
+      GoRoute(
+        path: '/apprendre',
+        builder: (context, state) => const LearnScreen(),
+      ),
+      GoRoute(
+        path: '/apprendre/article',
+        builder: (context, state) =>
+            LearnArticleScreen(slug: state.uri.queryParameters['slug'] ?? ''),
+      ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) =>
             HomeShell(navigationShell: navigationShell),
@@ -212,9 +252,8 @@ final routerProvider = Provider<GoRouter>((ref) {
               ),
               GoRoute(
                 path: '/chat/thread/:threadId',
-                builder: (context, state) => ChatScreen(
-                  threadId: state.pathParameters['threadId'],
-                ),
+                builder: (context, state) =>
+                    ChatScreen(threadId: state.pathParameters['threadId']),
               ),
             ],
           ),
@@ -237,10 +276,30 @@ final routerProvider = Provider<GoRouter>((ref) {
                 ),
               ),
               GoRoute(
-                path: '/marche/actualite',
-                builder: (context, state) => ArticleScreen(
-                  url: state.uri.queryParameters['url'] ?? '',
+                path: '/marche/valorisation',
+                builder: (context, state) => ValuationScreenerScreen(
+                  initialFilter: state.uri.queryParameters['filter'] ?? 'all',
+                  initialSort: state.uri.queryParameters['sort'] ?? 'upside',
                 ),
+              ),
+              GoRoute(
+                path: '/marche/dividendes',
+                builder: (context, state) => const DividendCalendarScreen(),
+              ),
+              GoRoute(
+                path: '/marche/comparer',
+                builder: (context, state) => StockCompareScreen(
+                  initialSymbol: state.uri.queryParameters['symbol'],
+                ),
+              ),
+              GoRoute(
+                path: '/marche/heatmap',
+                builder: (context, state) => const MarketHeatmapScreen(),
+              ),
+              GoRoute(
+                path: '/marche/actualite',
+                builder: (context, state) =>
+                    ArticleScreen(url: state.uri.queryParameters['url'] ?? ''),
               ),
             ],
           ),
@@ -255,6 +314,10 @@ final routerProvider = Provider<GoRouter>((ref) {
                 builder: (context, state) => BrokerDetailScreen(
                   id: int.tryParse(state.pathParameters['id'] ?? '') ?? 0,
                 ),
+              ),
+              GoRoute(
+                path: '/sgi/classement',
+                builder: (context, state) => const SgiRankingScreen(),
               ),
             ],
           ),
@@ -304,7 +367,11 @@ class HomeShell extends ConsumerStatefulWidget {
 
   static const _destinations = <_Destination>[
     _Destination('Chat', Icons.chat_bubble_outline, Icons.chat_bubble),
-    _Destination('Marché', Icons.candlestick_chart_outlined, Icons.candlestick_chart),
+    _Destination(
+      'Marché',
+      Icons.candlestick_chart_outlined,
+      Icons.candlestick_chart,
+    ),
     _Destination('SGI', Icons.business_outlined, Icons.business),
     _Destination('Portefeuille', Icons.pie_chart_outline, Icons.pie_chart),
     _Destination('Moi', Icons.person_outline, Icons.person),
@@ -320,13 +387,40 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   bool _updatePromptShown = false;
 
   void _onTap(int index) => widget.navigationShell.goBranch(
-        index,
-        initialLocation: index == widget.navigationShell.currentIndex,
+    index,
+    initialLocation: index == widget.navigationShell.currentIndex,
+  );
+
+  Widget _buildDestination(int index, _Destination d) {
+    if (d.label != 'Moi') {
+      return NavigationDestination(
+        icon: Icon(d.icon),
+        selectedIcon: Icon(d.selectedIcon),
+        label: d.label,
       );
+    }
+    final unread = ref.watch(unreadNotificationsCountProvider);
+    return NavigationDestination(
+      icon: Badge.count(
+        count: unread,
+        isLabelVisible: unread > 0,
+        child: Icon(d.icon),
+      ),
+      selectedIcon: Badge.count(
+        count: unread,
+        isLabelVisible: unread > 0,
+        child: Icon(d.selectedIcon),
+      ),
+      label: d.label,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<AsyncValue<AppUpdate?>>(availableUpdateProvider, (previous, next) {
+    ref.listen<AsyncValue<AppUpdate?>>(availableUpdateProvider, (
+      previous,
+      next,
+    ) {
       final update = next.valueOrNull;
       if (update == null || _updatePromptShown) return;
       _updatePromptShown = true;
@@ -344,12 +438,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         selectedIndex: widget.navigationShell.currentIndex,
         onDestinationSelected: _onTap,
         destinations: <Widget>[
-          for (final d in HomeShell._destinations)
-            NavigationDestination(
-              icon: Icon(d.icon),
-              selectedIcon: Icon(d.selectedIcon),
-              label: d.label,
-            ),
+          for (var i = 0; i < HomeShell._destinations.length; i++)
+            _buildDestination(i, HomeShell._destinations[i]),
         ],
       ),
     );
@@ -378,9 +468,7 @@ class _KoraAppState extends ConsumerState<KoraApp> {
     // Navigation sur ouverture d'une notification push (deep link simple).
     PushService.instance.onNavigate = (tab) {
       final router = ref.read(routerProvider);
-      const valid = <String>{
-        'chat', 'marche', 'sgi', 'portefeuille', 'moi',
-      };
+      const valid = <String>{'chat', 'marche', 'sgi', 'portefeuille', 'moi'};
       router.go(valid.contains(tab) ? '/$tab' : '/chat');
     };
   }
@@ -404,10 +492,16 @@ class _KoraAppState extends ConsumerState<KoraApp> {
         GlobalCupertinoLocalizations.delegate,
       ],
       routerConfig: router,
+      builder: (context, child) {
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
     );
   }
 }
-
 
 /// Écran de démarrage affiché pendant la restauration de la session
 /// (état AuthLoading) : logo + indicateur de progression.
@@ -430,8 +524,9 @@ class SplashScreen extends StatelessWidget {
             const SizedBox(height: 16),
             Text(
               'Kora Bourse',
-              style: theme.textTheme.headlineMedium
-                  ?.copyWith(fontWeight: FontWeight.bold),
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
             ),
             const SizedBox(height: 24),
             const CircularProgressIndicator(),

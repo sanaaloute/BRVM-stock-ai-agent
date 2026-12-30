@@ -62,6 +62,8 @@ _WORKER_ALIASES = {
     "company": "company_details",
     "company_detail": "company_details",
     "advice": "advisor",
+    "valuation": "advisor",
+    "valuation_query": "advisor",
     "finish": "general",
     "none": "general",
 }
@@ -88,6 +90,8 @@ _INTENT_WORKER = {
     "sgi": "sgi",
     "company_details": "company_details",
     "advice": "advisor",
+    "valuation": "advisor",
+    "financials": "company_details",
     "brvm_basics": "general",
     "general": "general",
 }
@@ -107,7 +111,7 @@ def _nlu_system_prompt() -> str:
 - Compound request with ALL details given → output the intents directly (multi: "suggested_worker": "analytics,news", max 2).
 - CLARIFY questions are short and in FRENCH.
 
-**Intent → suggested_worker:** market_overview|price_query|compare|metrics → analytics · chart → charts · news → news · prediction → prediction · scrape → scraper · update_timeseries → timeseries · portfolio_display|portfolio_add|portfolio_remove|tracking_list|tracking_add|target_set|target_list → portfolio · sgi → sgi · company_details → company_details · advice → advisor · general|brvm_basics → general
+**Intent → suggested_worker:** market_overview|price_query|compare|metrics → analytics · chart → charts · news → news · prediction → prediction · scrape → scraper · update_timeseries → timeseries · portfolio_display|portfolio_add|portfolio_remove|tracking_list|tracking_add|target_set|target_list → portfolio · sgi → sgi · company_details|financials → company_details · advice|valuation → advisor · general|brvm_basics → general
 
 **Output (one line, nothing else):** if unclear → CLARIFY: <short question in French> · otherwise exactly one JSON object, e.g. {{"intent": "price_query", "entities": {{"symbol": "NTLC"}}, "suggested_worker": "analytics"}}"""
 

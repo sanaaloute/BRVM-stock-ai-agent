@@ -32,8 +32,9 @@ double? _parseAmount(String raw) {
   return double.tryParse(cleaned);
 }
 
-String _numText(double value) =>
-    value == value.roundToDouble() ? value.toInt().toString() : value.toString();
+String _numText(double value) => value == value.roundToDouble()
+    ? value.toInt().toString()
+    : value.toString();
 
 /// Ligne éditable de l'assistant : contrôleurs + état d'une transaction.
 class _ImportRow {
@@ -53,7 +54,9 @@ class _ImportRow {
     return _ImportRow(
       symbolController: TextEditingController(text: tx.symbol ?? ''),
       quantityController: TextEditingController(
-        text: !isDividend && (tx.quantity ?? 0) > 0 ? _numText(tx.quantity!) : '',
+        text: !isDividend && (tx.quantity ?? 0) > 0
+            ? _numText(tx.quantity!)
+            : '',
       ),
       priceController: TextEditingController(
         text: !isDividend && (tx.price ?? 0) > 0 ? _numText(tx.price!) : '',
@@ -209,8 +212,7 @@ class _PortfolioImportScreenState extends ConsumerState<PortfolioImportScreen> {
     });
   }
 
-  bool get _canReview =>
-      _rows.isNotEmpty && _rows.every((row) => row.isValid);
+  bool get _canReview => _rows.isNotEmpty && _rows.every((row) => row.isValid);
 
   Future<void> _confirm() async {
     final hash = _contentHash;
@@ -298,7 +300,8 @@ class _PortfolioImportScreenState extends ConsumerState<PortfolioImportScreen> {
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 32),
             child: LoadingView(
-              message: 'Analyse du document en cours…\n'
+              message:
+                  'Analyse du document en cours…\n'
                   'Cela peut prendre jusqu’à une minute.',
             ),
           ),
@@ -306,7 +309,10 @@ class _PortfolioImportScreenState extends ConsumerState<PortfolioImportScreen> {
     );
   }
 
-  Widget _buildReviewStep(List<String> knownSymbols, List<BrokerEntry>? brokers) {
+  Widget _buildReviewStep(
+    List<String> knownSymbols,
+    List<BrokerEntry>? brokers,
+  ) {
     final theme = Theme.of(context);
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -384,8 +390,9 @@ class _PortfolioImportScreenState extends ConsumerState<PortfolioImportScreen> {
       children: <Widget>[
         Text(
           'Résumé de l’import',
-          style: theme.textTheme.titleMedium
-              ?.copyWith(fontWeight: FontWeight.bold),
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
         ),
         const SizedBox(height: 12),
         _SummaryLine(label: 'Achats', count: buys, total: buyTotal),
@@ -557,8 +564,9 @@ class _TransactionCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     'Ligne ${index + 1}',
-                    style: theme.textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.bold),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
                 IconButton(
@@ -669,8 +677,8 @@ class _TransactionCard extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    initialValue: brokerList
-                            .any((b) => b.name == row.sgi) ||
+                    initialValue:
+                        brokerList.any((b) => b.name == row.sgi) ||
                             row.sgi == 'Non affecté'
                         ? row.sgi
                         : 'Non affecté',
@@ -785,7 +793,10 @@ class _NumberField extends StatelessWidget {
       inputFormatters: <TextInputFormatter>[
         FilteringTextInputFormatter.allow(RegExp(r'[0-9., ]')),
       ],
-      decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+      decoration: InputDecoration(
+        labelText: label,
+        border: const OutlineInputBorder(),
+      ),
       onChanged: (_) => onChanged(),
     );
   }

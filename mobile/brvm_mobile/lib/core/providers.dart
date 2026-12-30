@@ -50,8 +50,9 @@ class AuthAuthenticated extends AuthState {
   final AuthUser user;
 }
 
-final authStateProvider =
-    StateNotifierProvider<AuthNotifier, AuthState>((ref) => AuthNotifier(ref));
+final authStateProvider = StateNotifierProvider<AuthNotifier, AuthState>(
+  (ref) => AuthNotifier(ref),
+);
 
 class AuthNotifier extends StateNotifier<AuthState> {
   AuthNotifier(this._ref) : super(const AuthLoading()) {
@@ -82,8 +83,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
       }
       final refreshToken = await storage.readRefreshToken();
       if (refreshToken != null && refreshToken.isNotEmpty) {
-        var session =
-            await _ref.read(authRepositoryProvider).refresh(refreshToken);
+        var session = await _ref
+            .read(authRepositoryProvider)
+            .refresh(refreshToken);
         await storage.saveSession(session);
         if (session.user.id.isEmpty) {
           // Vieux backend sans profil dans /auth/refresh : le nouveau jeton
@@ -119,8 +121,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
   /// d'erreur à afficher (`e.message`).
   Future<AuthException?> login(String identifier, String password) async {
     try {
-      final session =
-          await _ref.read(authRepositoryProvider).login(identifier, password);
+      final session = await _ref
+          .read(authRepositoryProvider)
+          .login(identifier, password);
       await _ref.read(storageProvider).saveSession(session);
       state = AuthAuthenticated(session.user);
       unawaited(_registerDevice());
@@ -170,6 +173,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     String? email,
     String? phone,
     String? currentPassword,
+    String? otpCode,
   }) async {
     try {
       final user = await _ref
@@ -179,6 +183,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
             email: email,
             phone: phone,
             currentPassword: currentPassword,
+            otpCode: otpCode,
           );
       await _ref.read(storageProvider).saveUser(user);
       state = AuthAuthenticated(user);
@@ -205,6 +210,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<String?> changePassword({
     String? currentPassword,
     required String newPassword,
+    String? otpCode,
   }) async {
     try {
       await _ref
@@ -212,6 +218,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
           .changePassword(
             currentPassword: currentPassword,
             newPassword: newPassword,
+            otpCode: otpCode,
           );
     } on AuthException catch (e) {
       return e.message;
@@ -240,11 +247,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
   /// locale. Retourne `null` si OK, sinon le message d'erreur à afficher.
   /// Pas de logout serveur (contrairement à [signOut]) : le compte et ses
   /// jetons n'existent déjà plus après le DELETE.
-  Future<String?> deleteAccount({String? password}) async {
+  Future<String?> deleteAccount({String? password, String? otpCode}) async {
     try {
       await _ref
           .read(authRepositoryProvider)
-          .deleteAccount(password: password);
+          .deleteAccount(password: password, otpCode: otpCode);
     } on AuthException catch (e) {
       return e.message;
     }
@@ -263,7 +270,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
       if (token == null || token.isEmpty) return;
       await _ref
           .read(apiClientProvider)
-          .delete('${AppConfig.apiPrefix}/devices/${Uri.encodeComponent(token)}');
+          .delete(
+            '${AppConfig.apiPrefix}/devices/${Uri.encodeComponent(token)}',
+          );
     } catch (_) {
       // Non bloquant.
     }
@@ -276,12 +285,15 @@ class AuthNotifier extends StateNotifier<AuthState> {
     try {
       final token = await push.getToken();
       if (token == null || token.isEmpty) return;
-      final platform =
-          defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android';
-      await _ref.read(apiClientProvider).post(
-        '${AppConfig.apiPrefix}/devices',
-        data: <String, dynamic>{'fcm_token': token, 'platform': platform},
-      );
+      final platform = defaultTargetPlatform == TargetPlatform.iOS
+          ? 'ios'
+          : 'android';
+      await _ref
+          .read(apiClientProvider)
+          .post(
+            '${AppConfig.apiPrefix}/devices',
+            data: <String, dynamic>{'fcm_token': token, 'platform': platform},
+          );
     } catch (_) {
       // Non bloquant : retenté à la prochaine connexion.
     }

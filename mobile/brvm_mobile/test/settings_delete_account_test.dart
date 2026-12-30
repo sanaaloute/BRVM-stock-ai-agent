@@ -15,7 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// lève [AuthException] si [deleteError] est fourni.
 class _FakeAuthRepository extends AuthRepository {
   _FakeAuthRepository({required this.user, this.deleteError})
-      : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
+    : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
 
   final AuthUser user;
   final String? deleteError;
@@ -27,7 +27,7 @@ class _FakeAuthRepository extends AuthRepository {
   Future<AuthUser> me() async => user;
 
   @override
-  Future<void> deleteAccount({String? password}) async {
+  Future<void> deleteAccount({String? password, String? otpCode}) async {
     deleteCalls++;
     deletedWithPassword = password;
     final error = deleteError;
@@ -37,7 +37,7 @@ class _FakeAuthRepository extends AuthRepository {
 
 class _FakeSettingsRepository extends SettingsRepository {
   _FakeSettingsRepository()
-      : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
+    : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
 
   @override
   Future<Quota> getQuota() async => const Quota(used: 0, limit: 10);
@@ -45,7 +45,7 @@ class _FakeSettingsRepository extends SettingsRepository {
 
 class _FakePortfolioRepository extends PortfolioRepository {
   _FakePortfolioRepository()
-      : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
+    : super(ApiClient(TokenStorage(MemoryKeyValueStore())));
 
   @override
   Future<PortfolioData> get({String? sgi}) async =>
@@ -78,10 +78,12 @@ void main() {
         overrides: <Override>[
           storageProvider.overrideWithValue(storage),
           authRepositoryProvider.overrideWithValue(repo),
-          settingsRepositoryProvider
-              .overrideWithValue(_FakeSettingsRepository()),
-          portfolioRepositoryProvider
-              .overrideWithValue(_FakePortfolioRepository()),
+          settingsRepositoryProvider.overrideWithValue(
+            _FakeSettingsRepository(),
+          ),
+          portfolioRepositoryProvider.overrideWithValue(
+            _FakePortfolioRepository(),
+          ),
         ],
         child: const MaterialApp(home: SettingsScreen()),
       ),
@@ -102,96 +104,100 @@ void main() {
   }
 
   testWidgets(
-      'compte avec mot de passe : champ requis, erreur affichée si incorrect',
-      (tester) async {
-    const user = AuthUser(
-      id: 'u1',
-      email: 'trader@brvm.ci',
-      hasTelegram: false,
-      hasPassword: true,
-    );
-    final repo = _FakeAuthRepository(
-      user: user,
-      deleteError: 'Mot de passe incorrect.',
-    );
-    await pumpScreen(tester, user: user, repo: repo);
+    'compte avec mot de passe : champ requis, erreur affichée si incorrect',
+    (tester) async {
+      const user = AuthUser(
+        id: 'u1',
+        email: 'trader@brvm.ci',
+        hasTelegram: false,
+        hasPassword: true,
+      );
+      final repo = _FakeAuthRepository(
+        user: user,
+        deleteError: 'Mot de passe incorrect.',
+      );
+      await pumpScreen(tester, user: user, repo: repo);
 
-    expect(find.text('Supprimer définitivement ?'), findsOneWidget);
-    expect(find.byKey(const Key('delete-account-password')), findsOneWidget);
+      expect(find.text('Supprimer définitivement ?'), findsOneWidget);
+      expect(find.byKey(const Key('delete-account-password')), findsOneWidget);
 
-    // Confirmation désactivée tant que le mot de passe est vide.
-    var confirm = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, 'Supprimer définitivement'),
-    );
-    expect(confirm.onPressed, isNull);
+      // Confirmation désactivée tant que le mot de passe est vide.
+      var confirm = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Supprimer définitivement'),
+      );
+      expect(confirm.onPressed, isNull);
 
-    await tester.enterText(
-      find.byKey(const Key('delete-account-password')),
-      'mauvais',
-    );
-    await tester.pump();
-    confirm = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, 'Supprimer définitivement'),
-    );
-    expect(confirm.onPressed, isNotNull);
+      await tester.enterText(
+        find.byKey(const Key('delete-account-password')),
+        'mauvais',
+      );
+      await tester.pump();
+      confirm = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Supprimer définitivement'),
+      );
+      expect(confirm.onPressed, isNotNull);
 
-    await tester.tap(find.text('Supprimer définitivement'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('Supprimer définitivement'));
+      await tester.pumpAndSettle();
 
-    // Erreur affichée dans le dialogue, qui reste ouvert.
-    expect(find.text('Mot de passe incorrect.'), findsOneWidget);
-    expect(find.text('Supprimer définitivement ?'), findsOneWidget);
-    expect(repo.deletedWithPassword, 'mauvais');
-  });
-
-  testWidgets(
-      'le dialogue reste utilisable quand le clavier réduit la hauteur',
-      (tester) async {
-    const user = AuthUser(
-      id: 'u1',
-      email: 'trader@brvm.ci',
-      hasTelegram: false,
-      hasPassword: true,
-    );
-    final repo = _FakeAuthRepository(user: user);
-    await pumpScreen(tester, user: user, repo: repo);
-    expect(find.byKey(const Key('delete-account-password')), findsOneWidget);
-
-    // Clavier ouvert : le dialogue perd 320 px de hauteur — le contenu doit
-    // défiler (scrollable) au lieu de déborder.
-    addTearDown(tester.view.resetViewInsets);
-    tester.view.viewInsets = FakeViewPadding(bottom: 320);
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.byKey(const Key('delete-account-password')), findsOneWidget);
-    expect(find.text('Supprimer définitivement'), findsOneWidget);
-  });
+      // Erreur affichée dans le dialogue, qui reste ouvert.
+      expect(find.text('Mot de passe incorrect.'), findsOneWidget);
+      expect(find.text('Supprimer définitivement ?'), findsOneWidget);
+      expect(repo.deletedWithPassword, 'mauvais');
+    },
+  );
 
   testWidgets(
-      'compte démo (sans mot de passe) : pas de champ, suppression directe',
-      (tester) async {
-    const user = AuthUser(id: 'demo', hasTelegram: false);
-    final repo = _FakeAuthRepository(user: user);
-    await pumpScreen(tester, user: user, repo: repo);
+    'le dialogue reste utilisable quand le clavier réduit la hauteur',
+    (tester) async {
+      const user = AuthUser(
+        id: 'u1',
+        email: 'trader@brvm.ci',
+        hasTelegram: false,
+        hasPassword: true,
+      );
+      final repo = _FakeAuthRepository(user: user);
+      await pumpScreen(tester, user: user, repo: repo);
+      expect(find.byKey(const Key('delete-account-password')), findsOneWidget);
 
-    expect(find.text('Supprimer définitivement ?'), findsOneWidget);
-    expect(find.byKey(const Key('delete-account-password')), findsNothing);
+      // Clavier ouvert : le dialogue perd 320 px de hauteur — le contenu doit
+      // défiler (scrollable) au lieu de déborder.
+      addTearDown(tester.view.resetViewInsets);
+      tester.view.viewInsets = FakeViewPadding(bottom: 320);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('delete-account-password')), findsOneWidget);
+      expect(find.text('Supprimer définitivement'), findsOneWidget);
+    },
+  );
 
-    final confirm = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, 'Supprimer définitivement'),
-    );
-    expect(confirm.onPressed, isNotNull);
+  testWidgets(
+    'compte démo (sans mot de passe) : pas de champ, suppression directe',
+    (tester) async {
+      const user = AuthUser(id: 'demo', hasTelegram: false);
+      final repo = _FakeAuthRepository(user: user);
+      await pumpScreen(tester, user: user, repo: repo);
 
-    await tester.tap(find.text('Supprimer définitivement'));
-    await tester.pumpAndSettle();
+      expect(find.text('Supprimer définitivement ?'), findsOneWidget);
+      expect(find.byKey(const Key('delete-account-password')), findsNothing);
 
-    expect(repo.deleteCalls, 1);
-    expect(repo.deletedWithPassword, isNull);
-    // Dialogue fermé et session effacée : dans l'app réelle, la redirection
-    // du routeur renvoie vers /auth/identifier.
-    expect(find.text('Supprimer définitivement ?'), findsNothing);
-    final container =
-        ProviderScope.containerOf(tester.element(find.byType(SettingsScreen)));
-    expect(container.read(authStateProvider), isA<AuthUnauthenticated>());
-  });
+      final confirm = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Supprimer définitivement'),
+      );
+      expect(confirm.onPressed, isNotNull);
+
+      await tester.tap(find.text('Supprimer définitivement'));
+      await tester.pumpAndSettle();
+
+      expect(repo.deleteCalls, 1);
+      expect(repo.deletedWithPassword, isNull);
+      // Dialogue fermé et session effacée : dans l'app réelle, la redirection
+      // du routeur renvoie vers /auth/identifier.
+      expect(find.text('Supprimer définitivement ?'), findsNothing);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SettingsScreen)),
+      );
+      expect(container.read(authStateProvider), isA<AuthUnauthenticated>());
+    },
+  );
 }
